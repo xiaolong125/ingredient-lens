@@ -8,6 +8,7 @@ import '../models/health_profile.dart';
 import '../models/scan_record.dart';
 import '../services/ai_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/model_switcher_sheet.dart';
 import 'settings_screen.dart';
 
 class AiChatScreen extends StatefulWidget {
@@ -166,14 +167,52 @@ class _AiChatScreenState extends State<AiChatScreen> {
     setState(() => _messages = []);
   }
 
+  Future<void> _switchModel() async {
+    final picked = await showModelSwitcherSheet(context);
+    if (picked != null && mounted) {
+      setState(() => _aiConfig = picked);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final record = widget.record;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('展开讲讲 · AI 追问'),
+        title: const Text('AI 追问'),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: ActionChip(
+              backgroundColor: AppColors.surface,
+              side: const BorderSide(color: AppColors.border),
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 110),
+                    child: Text(
+                      _aiConfig.isConfigured ? _aiConfig.displayName : '选择模型',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 15,
+                    color: AppColors.textSecondary,
+                  ),
+                ],
+              ),
+              onPressed: _switchModel,
+            ),
+          ),
           if (_messages.isNotEmpty)
             IconButton(
               tooltip: '清空对话',

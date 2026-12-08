@@ -7,18 +7,67 @@ class PrefsRepository {
   PrefsRepository._();
   static final PrefsRepository instance = PrefsRepository._();
 
-  static const _keyAiConfig = 'ai_config_v1';
+  static const _keyAiConfigV1 = 'ai_config_v1';
+  static const _keyAiConfigStoreV2 = 'ai_config_store_v2';
   static const _keyHealthProfile = 'health_profile_v1';
   static const _keySampleSeeded = 'sample_seeded_v1';
 
-  Future<AiConfig> loadAiConfig() async {
+  Future<AiConfigStore> loadAiConfigStore() async {
     final prefs = await SharedPreferences.getInstance();
-    return AiConfig.fromJsonString(prefs.getString(_keyAiConfig));
+    final rawV2 = prefs.getString(_keyAiConfigStoreV2);
+    if (rawV2 != null && rawV2.trim().isNotEmpty) {
+      return AiConfigStore.fromJsonString(rawV2);
+    }
+
+    // Seamless migration from single-config v1 storage so existing API key is preserved.
+    final rawV1 = prefs.getString(_keyAiConfigV1);
+    if (rawV1 != null && rawV1.trim().isNotEmpty) {
+      final legacy = AiConfig.fromJsonString(rawV1);
+      final migrated = AiConfigStore(
+        profiles: [legacy],
+        activeId: legacy.id,
+      );
+      await prefs.setString(_keyAiConfigStoreV2, migrated.toJsonString());
+      return migrated;
+    }
+
+    return AiConfigStore.initial();
   }
 
-  Future<void> saveAiConfig(AiConfig config) async {
+  Future<void> saveAiConfigStore(AiConfigStore store) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyAiConfig, config.toJsonString());
+    await prefs.setString(_keyAiConfigStoreV2, store.toJsonString());
+    // Keep v1 mirror in sync with active config for backward compatibility.
+    await prefs.setString(_keyAiConfigV1, store.activeConfig.toJsonString());
+  }
+
+  Future<AiConfig> loadAiConfig() async {
+    final store = await loadAiConfigStore();
+    return store.activeConfig;
+  }
+
+  Future<AiConfigStore> setActiveAiConfig(String id) async {
+    final store = await loadAiConfigStore();
+    final next = store.setActive(id);
+    await saveAiConfigStore(next);
+    return next;
+  }
+
+  Future<AiConfigStore> upsertAiConfig(
+    AiConfig config, {
+    bool makeActive = false,
+  }) async {
+    final store = await loadAiConfigStore();
+    final next = store.upsert(config, makeActive: makeActive);
+    await saveAiConfigStore(next);
+    return next;
+  }
+
+  Future<AiConfigStore> deleteAiConfig(String id) async {
+    final store = await loadAiConfigStore();
+    final next = store.remove(id);
+    await saveAiConfigStore(next);
+    return next;
   }
 
   Future<HealthProfile> loadHealthProfile() async {

@@ -8,6 +8,7 @@ import '../models/ai_config.dart';
 import '../models/scan_record.dart';
 import '../services/ai_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/model_switcher_sheet.dart';
 import 'detail_screen.dart';
 import 'settings_screen.dart';
 
@@ -183,6 +184,15 @@ class _CaptureScreenState extends State<CaptureScreen> {
     await _loadConfig();
   }
 
+  Future<void> _openModelSwitcher() async {
+    final picked = await showModelSwitcherSheet(context);
+    if (picked != null && mounted) {
+      setState(() => _aiConfig = picked);
+    } else {
+      await _loadConfig();
+    }
+  }
+
   void _showToast(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -195,24 +205,48 @@ class _CaptureScreenState extends State<CaptureScreen> {
           appBar: AppBar(
             title: const Text('拍照识成分'),
             actions: [
-              TextButton.icon(
-                onPressed: _openSettings,
-                icon: Icon(
-                  Icons.settings_outlined,
-                  size: 18,
-                  color: _aiConfig.isConfigured
-                      ? AppColors.textSecondary
-                      : AppColors.caution,
-                ),
-                label: Text(
-                  _aiConfig.isConfigured ? _aiConfig.model : '未配 API',
-                  style: TextStyle(
-                    fontSize: 12.5,
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: ActionChip(
+                  backgroundColor: _aiConfig.isConfigured
+                      ? AppColors.surface
+                      : AppColors.cautionBg,
+                  side: BorderSide(
                     color: _aiConfig.isConfigured
-                        ? AppColors.textSecondary
-                        : AppColors.caution,
-                    fontWeight: FontWeight.w600,
+                        ? AppColors.border
+                        : AppColors.caution.withValues(alpha: 0.5),
                   ),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 135),
+                        child: Text(
+                          _aiConfig.isConfigured
+                              ? _aiConfig.displayName
+                              : '未配 API',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: _aiConfig.isConfigured
+                                ? AppColors.textPrimary
+                                : AppColors.caution,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: _aiConfig.isConfigured
+                            ? AppColors.textSecondary
+                            : AppColors.caution,
+                      ),
+                    ],
+                  ),
+                  onPressed: _openModelSwitcher,
                 ),
               ),
             ],

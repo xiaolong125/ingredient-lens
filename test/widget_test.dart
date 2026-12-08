@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ingredient_lens/data/database_helper.dart';
+import 'package:ingredient_lens/data/prefs_repository.dart';
 import 'package:ingredient_lens/data/sample_data.dart';
+import 'package:ingredient_lens/models/ai_config.dart';
 import 'package:ingredient_lens/models/health_profile.dart';
 import 'package:ingredient_lens/models/scan_record.dart';
 import 'package:ingredient_lens/screens/capture_screen.dart';
@@ -37,9 +39,53 @@ Here is the result:
       expect(analysis.productName, '测试燕麦饼干');
       expect(analysis.score, 84);
       expect(analysis.ratingLevel, RatingLevel.preferred);
-      // 1674 kJ / 4.184 ≈ 400 kcal
       expect(analysis.nutrition.items.first.unit, 'kcal');
       expect(analysis.nutrition.items.first.value, 400);
+    });
+  });
+
+  group('Multi-profile AiConfigStore & migration', () {
+    test('migrates legacy v1 single config into v2 store seamlessly', () async {
+      SharedPreferences.setMockInitialValues({
+        'ai_config_v1': const AiConfig(
+          providerType: AiProviderType.geminiNative,
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          apiKey: 'AIzaTestKey123456',
+          model: 'gemini-3.5-flash-lite',
+        ).toJsonString(),
+      });
+
+      final store = await PrefsRepository.instance.loadAiConfigStore();
+      expect(store.profiles.length, 1);
+      expect(store.activeConfig.apiKey, 'AIzaTestKey123456');
+      expect(store.activeConfig.model, 'gemini-3.5-flash-lite');
+
+      // Add a second config and switch between them
+      const deepseek = AiConfig(
+        id: 'cfg_ds',
+        name: 'DeepSeek 备用',
+        providerType: AiProviderType.openAiCompatible,
+        baseUrl: 'https://api.deepseek.com',
+        apiKey: 'sk-test-9999',
+        model: 'deepseek-flash',
+      );
+      final updated = await PrefsRepository.instance
+          .upsertAiConfig(deepseek, makeActive: true);
+      expect(updated.profiles.length, 2);
+      expect(updated.activeConfig.id, 'cfg_ds');
+
+      final switchedBack = await PrefsRepository.instance
+          .setActiveAiConfig(store.profiles.first.id);
+      expect(switchedBack.activeConfig.model, 'gemini-3.5-flash-lite');
+
+      final afterDelete =
+          await PrefsRepository.instance.deleteAiConfig('cfg_ds');
+      expect(afterDelete.profiles.length, 1);
+
+      // Deleting the last remaining config is a safe no-op
+      final keepLast = await PrefsRepository.instance
+          .deleteAiConfig(afterDelete.profiles.first.id);
+      expect(keepLast.profiles.length, 1);
     });
   });
 
@@ -66,7 +112,8 @@ Here is the result:
       expect(NutritionHelper.buildAnalogy(sodium), contains('包榨菜'));
     });
 
-    test('detects personal allergens and avoid ingredients deterministically', () {
+    test('detects personal allergens and avoid ingredients deterministically',
+        () {
       final sample = SampleData.buildStarterRecord();
       const profile = HealthProfile(
         allergens: ['麸质', '花生'],
@@ -120,7 +167,8 @@ Here is the result:
       expect(find.textContaining('偶尔垫饥'), findsOneWidget);
     });
 
-    testWidgets('SettingsScreen & HealthProfileScreen & CaptureScreen render cleanly',
+    testWidgets(
+        'SettingsScreen & HealthProfileScreen & CaptureScreen render cleanly',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -130,9 +178,9 @@ Here is the result:
         MaterialApp(theme: AppTheme.build(), home: const SettingsScreen()),
       );
       await tester.pumpAndSettle();
-      expect(find.text('AI 模型设置'), findsOneWidget);
-      expect(find.text('DeepSeek Flash'), findsOneWidget);
-      expect(find.text('Gemini 2.5 Flash'), findsOneWidget);
+      expect(find.text('AI 模型配置'), findsOneWidget);
+      expect(find.text('Gemini 3.5 Flash Lite'), findsOneWidget);
+      expect(find.text('当前使用'), findsOneWidget);
 
       await tester.pumpWidget(
         MaterialApp(theme: AppTheme.build(), home: const HealthProfileScreen()),
