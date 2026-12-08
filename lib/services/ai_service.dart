@@ -1,0 +1,571 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import '../models/ai_config.dart';
+import '../models/chat_message.dart';
+import '../models/health_profile.dart';
+import '../models/scan_record.dart';
+
+class AiServiceException implements Exception {
+  final String message;
+  const AiServiceException(this.message);
+
+  @override
+  String toString() => message;
+}
+
+class ConnectionTestResult {
+  final bool success;
+  final String message;
+  final int latencyMs;
+
+  const ConnectionTestResult({
+    required this.success,
+    required this.message,
+    required this.latencyMs,
+  });
+}
+
+class AiService {
+  AiService._();
+  static final AiService instance = AiService._();
+
+  static const Duration _analyzeTimeout = Duration(seconds: 90);
+  static const Duration _chatTimeout = Duration(seconds: 60);
+  static const Duration _testTimeout = Duration(seconds: 25);
+
+  static const String _analysisSystemPrompt = '''
+你是一位严谨、客观、通俗易懂的注册营养师与食品配料分析专家。
+用户会上传 1~4 张同一款食品包装的照片（可能包含正面包装、配料表、营养成分表）。
+请你仔细识别所有图片上的文字与数字，结合中国食品安全国家标准（GB 2760、GB 28050 等）以及用户的个人健康档案，输出严格合法的 JSON 对象（不要输出 Markdown 代码块，不要输出任何 JSON 以外的解释文字）。
+
+JSON 必须严格遵守以下结构与字段名：
+{
+  "productName": "识别出的完整产品名（含口味）；若图片未拍到正面，根据配料推测品类如“未知品牌苏打饼干”",
+  "category": "食品品类，如“饼干糕点”、“含乳饮料”、“方便速食”",
+  "score": 0到100的整数（82-100为优先推荐，68-81为一般推荐，52-67为酌情选择，0-51为谨慎选择）,
+  "ratingLevel": "preferred" | "general" | "cautious" | "avoid",
+  "oneLineSummary": "35~60字的一句话配料与健康总结",
+  "peerComparison": "一句简短同类对比，如“略高于同类饼干平均得分”",
+  "highlights": {
+    "warnings": ["高风险/警惕项，最多4条，带具体数值如“高盐风险，每 100g 含钠 684mg”"],
+    "cautions": ["需留意项，最多4条"],
+    "positives": ["优势项，最多4条，如“反式脂肪酸为 0”"]
+  },
+  "personalizedAdvice": {
+    "verdict": "结合用户健康档案给出的一句明确个体化结论",
+    "matchedAllergens": ["如果命中了用户过敏原，列出命中的过敏原名称；没有则空数组"],
+    "matchedAvoidList": ["如果命中了用户重点避雷成分，列出命中项；没有则空数组"],
+    "tips": ["结合用户健康目标和场景备注的 2~4 条具体建议"]
+  },
+  "ingredientGroups": [
+    {
+      "title": "分组标题，如“含添加糖”、“含饱和脂肪来源”、“含食品添加剂”、“基础主料”",
+      "subtitle": "一句通俗风险简述",
+      "riskLevel": "high" | "medium" | "low" | "safe",
+      "count": 2
+    }
+  ],
+  "ingredients": [
+    {
+      "name": "配料表中的单种成分名",
+      "category": "分类，如“添加糖”、“油脂”、“食品添加剂（防腐剂）”、“主料”",
+      "riskLevel": "high" | "medium" | "low" | "safe",
+      "isKeyFocus": true或false（添加糖、精炼油脂/人造奶油、食品添加剂、香精、代糖、钠盐等标 true；纯天然基础谷物/水/鲜奶等标 false）,
+      "explanation": "15~45字的通俗成分作用与健康影响说明"
+    }
+  ],
+  "allergens": ["从配料表和致敏原提示中提取的常见致敏原，如“麸质”、“乳制品”、“蛋类”、“大豆”、“花生”、“坚果”、“海鲜”、“芝麻”"],
+  "nutrition": {
+    "summary": "一句营养成分总评，如“该产品高能量、高脂肪、高钠，蛋白质含量中等”",
+    "basis": "营养表基准，通常为“每 100g”或“每 100mL”",
+    "items": [
+      {
+        "key": "energy" | "protein" | "fat" | "saturated_fat" | "carbs" | "sugar" | "sodium" | "fiber",
+        "name": "能量" | "蛋白质" | "脂肪" | "饱和脂肪" | "碳水化合物" | "糖" | "钠" | "膳食纤维",
+        "value": 数字（能量请换算为 kcal 大卡，1 kcal = 4.184 kJ；其他保持 g 或 mg 数值）,
+        "unit": "kcal" | "g" | "mg",
+        "nrvPercent": 数字或null,
+        "level": "very_high" | "high" | "medium" | "low" | "zero"
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "title": "食用场景名，如“上午加餐”、“运动前后”、“日常解馋”",
+      "advice": "具体建议份量、推荐搭配饮品/食物及需注意的人群"
+    }
+  ]
+}
+
+评分原则：
+1. 配料表越短、加工程度越低、无反式脂肪/少精制添加糖/少高风险添加剂、高蛋白或高膳食纤维 → 分数越高。
+2. 严禁编造图片上不存在的配料或营养数值；如果图片中完全看不到营养成分表，nutrition.items 可返回空数组并在 summary 说明“照片未拍到营养成分表”。
+''';
+
+  Future<IngredientAnalysis> analyzeImages({
+    required AiConfig config,
+    required List<String> imagePaths,
+    required HealthProfile profile,
+    String userNote = '',
+  }) async {
+    _ensureConfigured(config);
+    if (imagePaths.isEmpty) {
+      throw const AiServiceException('请至少拍摄或选择一张配料表照片');
+    }
+
+    final encodedImages = <({String mimeType, String base64Data})>[];
+    for (final path in imagePaths) {
+      final file = File(path);
+      if (!await file.exists()) continue;
+      final bytes = await file.readAsBytes();
+      final lower = path.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      encodedImages.add((mimeType: mime, base64Data: base64Encode(bytes)));
+    }
+
+    if (encodedImages.isEmpty) {
+      throw const AiServiceException('所选图片无法读取，请重新拍摄或选择');
+    }
+
+    final userPromptBuffer = StringBuffer()
+      ..writeln('请分析我上传的 ${encodedImages.length} 张食品包装/配料表/营养成分表图片，并返回结构化 JSON。')
+      ..writeln()
+      ..writeln('【用户个人健康档案】')
+      ..writeln(profile.toPromptContext());
+
+    if (userNote.trim().isNotEmpty) {
+      userPromptBuffer
+        ..writeln()
+        ..writeln('【本次食用场景/特别备注】')
+        ..writeln(userNote.trim());
+    }
+
+    final rawReply = switch (config.providerType) {
+      AiProviderType.geminiNative => await _callGemini(
+          config: config,
+          systemPrompt: _analysisSystemPrompt,
+          userPrompt: userPromptBuffer.toString(),
+          images: encodedImages,
+          expectJson: true,
+          timeout: _analyzeTimeout,
+        ),
+      AiProviderType.openAiCompatible => await _callOpenAiVision(
+          config: config,
+          systemPrompt: _analysisSystemPrompt,
+          userPrompt: userPromptBuffer.toString(),
+          images: encodedImages,
+          expectJson: true,
+          timeout: _analyzeTimeout,
+        ),
+    };
+
+    final jsonMap = extractJsonMap(rawReply);
+    return IngredientAnalysis.fromJson(jsonMap);
+  }
+
+  Future<String> askFollowUp({
+    required AiConfig config,
+    required ScanRecord record,
+    required HealthProfile profile,
+    required List<ChatMessage> history,
+    required String question,
+  }) async {
+    _ensureConfigured(config);
+
+    final systemPrompt = '''
+你是“配料镜”的个人营养与成分顾问。用户正在查看一款已识别的食品，希望向你追问细节。
+请用清晰、简洁、实用、有温度的中文回答（可用简短要点，避免冗长学术套话），基于下面已识别的真实配料和营养信息回答，不要编造包装上未提及的数据。
+
+【当前食品分析结果 JSON】
+${jsonEncode(record.analysis.toJson())}
+
+【用户个人健康档案】
+${profile.toPromptContext()}
+''';
+
+    return switch (config.providerType) {
+      AiProviderType.geminiNative => await _callGeminiChat(
+          config: config,
+          systemPrompt: systemPrompt,
+          history: history,
+          question: question,
+        ),
+      AiProviderType.openAiCompatible => await _callOpenAiChat(
+          config: config,
+          systemPrompt: systemPrompt,
+          history: history,
+          question: question,
+        ),
+    };
+  }
+
+  Future<ConnectionTestResult> testConnection(AiConfig config) async {
+    if (!config.isConfigured) {
+      return const ConnectionTestResult(
+        success: false,
+        message: '请先填写完整的 Base URL、API Key 和模型名称',
+        latencyMs: 0,
+      );
+    }
+
+    final sw = Stopwatch()..start();
+    try {
+      final reply = switch (config.providerType) {
+        AiProviderType.geminiNative => await _callGemini(
+            config: config,
+            systemPrompt: '你是一个连通性测试助手。',
+            userPrompt: '请只回复：连接成功',
+            images: const [],
+            expectJson: false,
+            timeout: _testTimeout,
+          ),
+        AiProviderType.openAiCompatible => await _callOpenAiVision(
+            config: config,
+            systemPrompt: '你是一个连通性测试助手。',
+            userPrompt: '请只回复：连接成功',
+            images: const [],
+            expectJson: false,
+            timeout: _testTimeout,
+          ),
+      };
+      sw.stop();
+      final preview = reply.trim().replaceAll('\n', ' ');
+      final shortPreview =
+          preview.length > 36 ? '${preview.substring(0, 36)}…' : preview;
+      return ConnectionTestResult(
+        success: true,
+        message: '连接正常（${sw.elapsedMilliseconds}ms）：$shortPreview',
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    } catch (e) {
+      sw.stop();
+      return ConnectionTestResult(
+        success: false,
+        message: e.toString(),
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    }
+  }
+
+  void _ensureConfigured(AiConfig config) {
+    if (!config.isConfigured) {
+      throw const AiServiceException('尚未配置 AI 模型 API，请先在右上角「设置」填写 API Key');
+    }
+  }
+
+  Uri _buildOpenAiChatUri(String rawBaseUrl) {
+    var base = rawBaseUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    if (base.endsWith('/chat/completions')) {
+      return Uri.parse(base);
+    }
+    return Uri.parse('$base/chat/completions');
+  }
+
+  Uri _buildGeminiUri(String rawBaseUrl, String model, String apiKey) {
+    var base = rawBaseUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    final cleanModel = model.trim().replaceFirst(RegExp(r'^models/'), '');
+    final path = base.contains('/v1beta') || base.contains('/v1')
+        ? '$base/models/$cleanModel:generateContent'
+        : '$base/v1beta/models/$cleanModel:generateContent';
+    final uri = Uri.parse(path);
+    return uri.replace(
+      queryParameters: {
+        ...uri.queryParameters,
+        'key': apiKey.trim(),
+      },
+    );
+  }
+
+  Future<String> _callOpenAiVision({
+    required AiConfig config,
+    required String systemPrompt,
+    required String userPrompt,
+    required List<({String mimeType, String base64Data})> images,
+    required bool expectJson,
+    required Duration timeout,
+  }) async {
+    final uri = _buildOpenAiChatUri(config.baseUrl);
+    final userContent = images.isEmpty
+        ? userPrompt
+        : <Map<String, dynamic>>[
+            {'type': 'text', 'text': userPrompt},
+            for (final img in images)
+              {
+                'type': 'image_url',
+                'image_url': {
+                  'url': 'data:${img.mimeType};base64,${img.base64Data}',
+                },
+              },
+          ];
+
+    Future<http.Response> send({required bool includeJsonFormat}) {
+      final body = <String, dynamic>{
+        'model': config.model.trim(),
+        'temperature': 0.2,
+        'messages': [
+          {'role': 'system', 'content': systemPrompt},
+          {'role': 'user', 'content': userContent},
+        ],
+        if (includeJsonFormat) 'response_format': {'type': 'json_object'},
+      };
+      return http
+          .post(
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ${config.apiKey.trim()}',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+    }
+
+    var response = await send(includeJsonFormat: expectJson);
+
+    // Some OpenAI-compatible gateways reject response_format on vision models; fallback automatically.
+    if (expectJson && response.statusCode == 400) {
+      response = await send(includeJsonFormat: false);
+    }
+
+    return _parseOpenAiResponse(response);
+  }
+
+  Future<String> _callOpenAiChat({
+    required AiConfig config,
+    required String systemPrompt,
+    required List<ChatMessage> history,
+    required String question,
+  }) async {
+    final uri = _buildOpenAiChatUri(config.baseUrl);
+    final messages = <Map<String, dynamic>>[
+      {'role': 'system', 'content': systemPrompt},
+      for (final msg in history.take(16))
+        {'role': msg.isUser ? 'user' : 'assistant', 'content': msg.content},
+      {'role': 'user', 'content': question},
+    ];
+
+    final response = await http
+        .post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${config.apiKey.trim()}',
+          },
+          body: jsonEncode({
+            'model': config.model.trim(),
+            'temperature': 0.5,
+            'messages': messages,
+          }),
+        )
+        .timeout(_chatTimeout);
+
+    return _parseOpenAiResponse(response);
+  }
+
+  String _parseOpenAiResponse(http.Response response) {
+    final bodyText = utf8.decode(response.bodyBytes);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw AiServiceException(
+        '接口请求失败 (HTTP ${response.statusCode})：${_extractErrorMessage(bodyText)}',
+      );
+    }
+    final decoded = jsonDecode(bodyText);
+    if (decoded is! Map<String, dynamic>) {
+      throw const AiServiceException('模型返回了非 JSON 响应');
+    }
+    final choices = decoded['choices'];
+    if (choices is! List || choices.isEmpty) {
+      throw const AiServiceException('模型未返回有效结果（choices 为空）');
+    }
+    final message = choices.first['message'];
+    final content = message is Map ? message['content'] : null;
+    if (content is String && content.trim().isNotEmpty) {
+      return content;
+    }
+    if (content is List) {
+      final text = content
+          .whereType<Map>()
+          .map((e) => e['text']?.toString() ?? '')
+          .join('\n')
+          .trim();
+      if (text.isNotEmpty) return text;
+    }
+    throw const AiServiceException('模型返回内容为空');
+  }
+
+  Future<String> _callGemini({
+    required AiConfig config,
+    required String systemPrompt,
+    required String userPrompt,
+    required List<({String mimeType, String base64Data})> images,
+    required bool expectJson,
+    required Duration timeout,
+  }) async {
+    final uri = _buildGeminiUri(config.baseUrl, config.model, config.apiKey);
+    final parts = <Map<String, dynamic>>[
+      {'text': userPrompt},
+      for (final img in images)
+        {
+          'inlineData': {
+            'mimeType': img.mimeType,
+            'data': img.base64Data,
+          },
+        },
+    ];
+
+    final payload = <String, dynamic>{
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': parts,
+        },
+      ],
+      'generationConfig': {
+        'temperature': expectJson ? 0.2 : 0.4,
+        if (expectJson) 'responseMimeType': 'application/json',
+      },
+    };
+
+    final response = await http
+        .post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(payload),
+        )
+        .timeout(timeout);
+
+    return _parseGeminiResponse(response);
+  }
+
+  Future<String> _callGeminiChat({
+    required AiConfig config,
+    required String systemPrompt,
+    required List<ChatMessage> history,
+    required String question,
+  }) async {
+    final uri = _buildGeminiUri(config.baseUrl, config.model, config.apiKey);
+    final contents = <Map<String, dynamic>>[
+      for (final msg in history.take(16))
+        {
+          'role': msg.isUser ? 'user' : 'model',
+          'parts': [
+            {'text': msg.content},
+          ],
+        },
+      {
+        'role': 'user',
+        'parts': [
+          {'text': question},
+        ],
+      },
+    ];
+
+    final response = await http
+        .post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'systemInstruction': {
+              'parts': [
+                {'text': systemPrompt},
+              ],
+            },
+            'contents': contents,
+            'generationConfig': {'temperature': 0.5},
+          }),
+        )
+        .timeout(_chatTimeout);
+
+    return _parseGeminiResponse(response);
+  }
+
+  String _parseGeminiResponse(http.Response response) {
+    final bodyText = utf8.decode(response.bodyBytes);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw AiServiceException(
+        'Gemini 请求失败 (HTTP ${response.statusCode})：${_extractErrorMessage(bodyText)}',
+      );
+    }
+    final decoded = jsonDecode(bodyText);
+    if (decoded is! Map<String, dynamic>) {
+      throw const AiServiceException('Gemini 返回了非 JSON 响应');
+    }
+    final candidates = decoded['candidates'];
+    if (candidates is! List || candidates.isEmpty) {
+      throw const AiServiceException('Gemini 未返回有效候选结果');
+    }
+    final content = candidates.first['content'];
+    final parts = content is Map ? content['parts'] : null;
+    if (parts is List) {
+      final text = parts
+          .whereType<Map>()
+          .map((e) => e['text']?.toString() ?? '')
+          .join('\n')
+          .trim();
+      if (text.isNotEmpty) return text;
+    }
+    throw const AiServiceException('Gemini 返回文本为空');
+  }
+
+  String _extractErrorMessage(String bodyText) {
+    try {
+      final decoded = jsonDecode(bodyText);
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err is Map && err['message'] != null) {
+          return err['message'].toString();
+        }
+        if (err is String) return err;
+        if (decoded['message'] != null) return decoded['message'].toString();
+      }
+    } catch (_) {}
+    final trimmed = bodyText.trim();
+    if (trimmed.length > 180) return '${trimmed.substring(0, 180)}…';
+    return trimmed.isEmpty ? '未知错误' : trimmed;
+  }
+
+  /// Extracts a JSON object cleanly even if the model wraps it in markdown fences or prose.
+  static Map<String, dynamic> extractJsonMap(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.startsWith('```')) {
+      cleaned = cleaned.replaceFirst(RegExp(r'^```[a-zA-Z]*\s*'), '');
+      cleaned = cleaned.replaceFirst(RegExp(r'\s*```$'), '');
+      cleaned = cleaned.trim();
+    }
+
+    try {
+      final decoded = jsonDecode(cleaned);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+
+    final start = cleaned.indexOf('{');
+    final end = cleaned.lastIndexOf('}');
+    if (start != -1 && end > start) {
+      final candidate = cleaned.substring(start, end + 1);
+      try {
+        final decoded = jsonDecode(candidate);
+        if (decoded is Map<String, dynamic>) return decoded;
+      } catch (_) {}
+    }
+
+    throw const AiServiceException('模型返回内容无法解析为结构化成分报告，请重试或更换支持 JSON 输出的视觉模型');
+  }
+}

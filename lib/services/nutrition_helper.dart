@@ -1,0 +1,203 @@
+import 'package:flutter/material.dart';
+
+import '../models/health_profile.dart';
+import '../models/scan_record.dart';
+import '../theme/app_theme.dart';
+
+class NutritionHelper {
+  static String formatValueWithUnit(NutritionItem item) {
+    final formatted = item.value == item.value.roundToDouble()
+        ? item.value.toStringAsFixed(0)
+        : item.value.toStringAsFixed(1);
+    final unitCn = switch (item.unit.toLowerCase()) {
+      'kcal' => '大卡',
+      'kj' => '千焦',
+      'g' => '克',
+      'mg' => '毫克',
+      _ => item.unit,
+    };
+    return '$formatted $unitCn';
+  }
+
+  /// Computes intuitive everyday food analogies deterministically from nutrition values.
+  static String buildAnalogy(NutritionItem item, {String basis = '每 100g'}) {
+    final baseText = '$basis含 ${formatValueWithUnit(item)}';
+    if (item.value <= 0) {
+      return '$baseText，几乎不含';
+    }
+
+    switch (item.key) {
+      case 'energy':
+        final bowls = item.value / 200.0;
+        final iconCount = bowls.ceil().clamp(1, 4);
+        final icons = List.filled(iconCount, '🍚').join();
+        return '$baseText，约为 ${bowls.toStringAsFixed(1)} 碗米饭 $icons';
+      case 'protein':
+        final eggs = item.value / 6.0;
+        final iconCount = eggs.ceil().clamp(1, 4);
+        final icons = List.filled(iconCount, '🥚').join();
+        return '$baseText，约为 ${eggs.toStringAsFixed(1)} 个鸡蛋 $icons';
+      case 'fat':
+        final spoons = item.value / 10.0;
+        return '$baseText，约为 ${spoons.toStringAsFixed(1)} 勺食用油 🥄';
+      case 'saturated_fat':
+        final pct = ((item.value / 20.0) * 100).round();
+        return '$baseText，约占每日建议上限 $pct%';
+      case 'carbs':
+        final buns = item.value / 45.0;
+        final iconCount = buns.ceil().clamp(1, 4);
+        final icons = List.filled(iconCount, '🍞').join();
+        return '$baseText，约为 ${buns.toStringAsFixed(1)} 个馒头 $icons';
+      case 'sugar':
+        final cubes = item.value / 4.5;
+        return '$baseText，约为 ${cubes.toStringAsFixed(1)} 块方糖 🧊';
+      case 'sodium':
+        final packs = item.value / 600.0;
+        final saltG = item.value / 393.0;
+        return '$baseText，约为 ${packs.toStringAsFixed(1)} 包榨菜（约 ${saltG.toStringAsFixed(1)}g 盐）🧂';
+      case 'fiber':
+        final pct = ((item.value / 25.0) * 100).round();
+        return '$baseText，约占每日推荐膳食纤维 $pct% 🥦';
+      default:
+        if (item.analogy.isNotEmpty) {
+          return '$baseText，${item.analogy}';
+        }
+        return baseText;
+    }
+  }
+
+  static String levelLabel(String level) {
+    switch (level.toLowerCase()) {
+      case 'very_high':
+        return '很高';
+      case 'high':
+        return '偏高';
+      case 'medium':
+        return '中等';
+      case 'low':
+        return '较低';
+      case 'zero':
+        return '无';
+      default:
+        return '中等';
+    }
+  }
+
+  static Color levelTextColor(NutritionItem item) {
+    final isBeneficial = item.key == 'protein' || item.key == 'fiber';
+    switch (item.level.toLowerCase()) {
+      case 'very_high':
+        return isBeneficial ? AppColors.safe : AppColors.danger;
+      case 'high':
+        return isBeneficial ? AppColors.safe : AppColors.caution;
+      case 'medium':
+        return AppColors.general;
+      case 'low':
+        return isBeneficial ? AppColors.general : AppColors.safe;
+      case 'zero':
+        return isBeneficial ? AppColors.textMuted : AppColors.safe;
+      default:
+        return AppColors.textSecondary;
+    }
+  }
+
+  static Color levelBgColor(NutritionItem item) {
+    final isBeneficial = item.key == 'protein' || item.key == 'fiber';
+    switch (item.level.toLowerCase()) {
+      case 'very_high':
+        return isBeneficial ? AppColors.safeBg : AppColors.dangerBg;
+      case 'high':
+        return isBeneficial ? AppColors.safeBg : AppColors.cautionBg;
+      case 'medium':
+        return AppColors.generalBg;
+      case 'low':
+        return isBeneficial ? AppColors.generalBg : AppColors.safeBg;
+      case 'zero':
+        return isBeneficial ? AppColors.surfaceSubtle : AppColors.safeBg;
+      default:
+        return AppColors.surfaceSubtle;
+    }
+  }
+
+  static Color riskTextColor(String riskLevel) {
+    switch (riskLevel.toLowerCase()) {
+      case 'high':
+        return AppColors.danger;
+      case 'medium':
+        return AppColors.caution;
+      case 'low':
+        return AppColors.general;
+      default:
+        return AppColors.safe;
+    }
+  }
+
+  static Color riskBgColor(String riskLevel) {
+    switch (riskLevel.toLowerCase()) {
+      case 'high':
+        return AppColors.dangerBg;
+      case 'medium':
+        return AppColors.cautionBg;
+      case 'low':
+        return AppColors.generalBg;
+      default:
+        return AppColors.safeBg;
+    }
+  }
+
+  static String riskLabel(String riskLevel) {
+    switch (riskLevel.toLowerCase()) {
+      case 'high':
+        return '高风险';
+      case 'medium':
+        return '需留意';
+      case 'low':
+        return '低风险';
+      default:
+        return '安全';
+    }
+  }
+
+  /// Performs a deterministic client-side check against user's HealthProfile
+  /// and merges with AI-reported matches so personal risks are never missed.
+  static List<String> findMatchedAllergens(
+    IngredientAnalysis analysis,
+    HealthProfile profile,
+  ) {
+    final matched = <String>{...analysis.personalizedAdvice.matchedAllergens};
+    for (final userAllergen in profile.allergens) {
+      final target = userAllergen.trim().toLowerCase();
+      if (target.isEmpty) continue;
+      for (final detected in analysis.allergens) {
+        if (detected.toLowerCase().contains(target) ||
+            target.contains(detected.toLowerCase())) {
+          matched.add(userAllergen);
+        }
+      }
+      for (final item in analysis.ingredients) {
+        if (item.name.toLowerCase().contains(target)) {
+          matched.add(userAllergen);
+        }
+      }
+    }
+    return matched.toList();
+  }
+
+  static List<String> findMatchedAvoidList(
+    IngredientAnalysis analysis,
+    HealthProfile profile,
+  ) {
+    final matched = <String>{...analysis.personalizedAdvice.matchedAvoidList};
+    for (final avoid in profile.avoidIngredients) {
+      final target = avoid.trim().toLowerCase();
+      if (target.isEmpty) continue;
+      for (final item in analysis.ingredients) {
+        if (item.name.toLowerCase().contains(target) ||
+            item.explanation.toLowerCase().contains(target)) {
+          matched.add(avoid);
+        }
+      }
+    }
+    return matched.toList();
+  }
+}
