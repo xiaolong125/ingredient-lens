@@ -188,6 +188,18 @@ class SampleData {
           advice: '外出徒步或通勤可随身携带小包，每次 2~3 片配白开水或淡茶，高血脂及控盐人群需适当减量。',
         ),
       ],
+      rawIngredientsText:
+          '小麦粉、人造奶油、食用植物油、食用盐、低聚异麦芽糖、干酵母、食品添加剂（碳酸氢钠、磷酸氢钙）',
+      rawNutritionRows: [
+        RawNutritionRow(name: '能量', value: '2310 kJ', nrv: '28%'),
+        RawNutritionRow(name: '蛋白质', value: '7.3 g', nrv: '12%'),
+        RawNutritionRow(name: '脂肪', value: '33.1 g', nrv: '55%'),
+        RawNutritionRow(name: '— 饱和脂肪酸', value: '15.1 g', nrv: '76%'),
+        RawNutritionRow(name: '— 反式脂肪酸', value: '0 g', nrv: ''),
+        RawNutritionRow(name: '碳水化合物', value: '56.6 g', nrv: '19%'),
+        RawNutritionRow(name: '— 糖', value: '1.0 g', nrv: ''),
+        RawNutritionRow(name: '钠', value: '684 mg', nrv: '34%'),
+      ],
     );
 
     return ScanRecord(

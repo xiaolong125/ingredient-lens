@@ -1,12 +1,14 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gal/gal.dart';
 
 import '../data/database_helper.dart';
 import '../data/prefs_repository.dart';
 import '../models/health_profile.dart';
 import '../models/scan_record.dart';
 import '../services/nutrition_helper.dart';
+import '../services/share_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/allergen_grid.dart';
 import '../widgets/nutrition_card.dart';
@@ -27,6 +29,8 @@ class _DetailScreenState extends State<DetailScreen> {
   late ScanRecord _record;
   HealthProfile _profile = const HealthProfile();
   int _selectedTab = 0; // 0 = 要点速览, 1 = 个体化建议
+  bool _showRecognizedSource = true;
+  bool _sharing = false;
   bool _dirty = false;
 
   @override
@@ -40,6 +44,36 @@ class _DetailScreenState extends State<DetailScreen> {
     final profile = await PrefsRepository.instance.loadHealthProfile();
     if (mounted) {
       setState(() => _profile = profile);
+    }
+  }
+
+  Future<void> _shareReport(
+    List<String> matchedAllergens,
+    List<String> matchedAvoid,
+  ) async {
+    if (_sharing) return;
+    setState(() => _sharing = true);
+    try {
+      await ShareService.instance.shareReportImage(
+        context: context,
+        record: _record,
+        matchedAllergens: matchedAllergens,
+        matchedAvoid: matchedAvoid,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('生成分享卡片失败：$e'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _sharing = false);
+      }
     }
   }
 
@@ -346,6 +380,19 @@ class _DetailScreenState extends State<DetailScreen> {
           ),
           actions: [
             IconButton(
+              tooltip: '分享卡片图',
+              onPressed: _sharing
+                  ? null
+                  : () => _shareReport(matchedAllergens, matchedAvoid),
+              icon: _sharing
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.share_outlined),
+            ),
+            IconButton(
               tooltip: _record.isFavorite ? '取消收藏' : '收藏',
               onPressed: _toggleFavorite,
               icon: Icon(
@@ -585,9 +632,22 @@ class _DetailScreenState extends State<DetailScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (_selectedTab == 0)
-                          _HighlightsSection(highlights: analysis.highlights)
-                        else
+                        if (_selectedTab == 0) ...[
+                          _HighlightsSection(highlights: analysis.highlights),
+                          const SizedBox(height: 16),
+                          _RecognizedSourceSection(
+                            analysis: analysis,
+                            expanded: _showRecognizedSource,
+                            hasPhotos: validPhotos.isNotEmpty,
+                            onToggle: () => setState(
+                              () => _showRecognizedSource =
+                                  !_showRecognizedSource,
+                            ),
+                            onViewPhoto: validPhotos.isNotEmpty
+                                ? () => _openPhotoViewer(0)
+                                : null,
+                          ),
+                        ] else
                           _PersonalizedSection(
                             advice: analysis.personalizedAdvice,
                             profile: _profile,
@@ -897,6 +957,338 @@ class _HighlightsSection extends StatelessWidget {
   }
 }
 
+class _RecognizedSourceSection extends StatelessWidget {
+  final IngredientAnalysis analysis;
+  final bool expanded;
+  final bool hasPhotos;
+  final VoidCallback onToggle;
+  final VoidCallback? onViewPhoto;
+
+  const _RecognizedSourceSection({
+    required this.analysis,
+    required this.expanded,
+    required this.hasPhotos,
+    required this.onToggle,
+    this.onViewPhoto,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ingredientsText = analysis.displayRawIngredientsText;
+    final nutritionRows = analysis.displayRawNutritionRows;
+    final isIngredientsFallback =
+        analysis.rawIngredientsText.trim().isEmpty && ingredientsText.isNotEmpty;
+    final isNutritionFallback =
+        analysis.rawNutritionRows.isEmpty && nutritionRows.isNotEmpty;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.vertical(
+              top: const Radius.circular(14),
+              bottom: Radius.circular(expanded ? 0 : 14),
+            ),
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.fact_check_outlined,
+                    size: 17,
+                    color: AppColors.primary,
+                  ),
+                  const SizedBox(width: 7),
+                  const Expanded(
+                    child: Text(
+                      '识别原文核对',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (hasPhotos && onViewPhoto != null) ...[
+                    GestureDetector(
+                      onTap: onViewPhoto,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.primarySoft,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          '看原图',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Icon(
+                    expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                    color: AppColors.textSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            const Divider(height: 1, color: AppColors.border),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '以下为 AI 从照片识别的配料表与营养成分表，建议对照包装核验，避免识别误差。',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.45,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Text(
+                        '识别到的配料表',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      if (isIngredientsFallback) ...[
+                        const SizedBox(width: 6),
+                        const Text(
+                          '按成分汇总',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: ingredientsText.isNotEmpty
+                        ? SelectableText(
+                            ingredientsText,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              height: 1.55,
+                              color: AppColors.textPrimary,
+                            ),
+                          )
+                        : const Text(
+                            '未在照片中识别到配料表原文',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Text(
+                        '识别到的营养成分表',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      if (isNutritionFallback) ...[
+                        const SizedBox(width: 6),
+                        const Text(
+                          '按解析汇总',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      if (analysis.nutrition.basis.isNotEmpty)
+                        Text(
+                          analysis.nutrition.basis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: AppColors.textMuted,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: nutritionRows.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.all(10),
+                            child: Text(
+                              '未在照片中识别到营养成分表',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          )
+                        : Column(
+                            children: [
+                              Container(
+                                color: AppColors.surfaceSubtle
+                                    .withValues(alpha: 0.7),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Expanded(
+                                      flex: 4,
+                                      child: Text(
+                                        '项目',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      flex: 3,
+                                      child: Text(
+                                        '含量',
+                                        textAlign: TextAlign.right,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      flex: 2,
+                                      child: Text(
+                                        'NRV%',
+                                        textAlign: TextAlign.right,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              for (var i = 0; i < nutritionRows.length; i++) ...[
+                                const Divider(
+                                  height: 1,
+                                  color: AppColors.border,
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 7,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        flex: 4,
+                                        child: Text(
+                                          nutritionRows[i].name,
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            color: AppColors.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        flex: 3,
+                                        child: Text(
+                                          nutritionRows[i].value.isEmpty
+                                              ? '-'
+                                              : nutritionRows[i].value,
+                                          textAlign: TextAlign.right,
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.textPrimary,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        flex: 2,
+                                        child: Text(
+                                          nutritionRows[i].nrv.isEmpty
+                                              ? '-'
+                                              : nutritionRows[i].nrv,
+                                          textAlign: TextAlign.right,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.textSecondary,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _PersonalizedSection extends StatelessWidget {
   final PersonalizedAdvice advice;
   final HealthProfile profile;
@@ -1141,6 +1533,7 @@ class _PhotoGalleryScreen extends StatefulWidget {
 class _PhotoGalleryScreenState extends State<_PhotoGalleryScreen> {
   late PageController _controller;
   late int _current;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -1155,6 +1548,54 @@ class _PhotoGalleryScreenState extends State<_PhotoGalleryScreen> {
     super.dispose();
   }
 
+  Future<void> _saveCurrentImage() async {
+    if (_saving ||
+        _current < 0 ||
+        _current >= widget.imagePaths.length) {
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await Gal.putImage(widget.imagePaths[_current]);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('已保存到相册'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    } on GalException catch (e) {
+      if (!mounted) return;
+      final msg = e.type == GalExceptionType.permissionDenied
+          ? '未获得相册权限，请在系统设置中开启后重试'
+          : '保存失败：${e.type.message}';
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('保存失败：$e'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1163,7 +1604,31 @@ class _PhotoGalleryScreenState extends State<_PhotoGalleryScreen> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         systemOverlayStyle: SystemUiOverlayStyle.light,
-        title: Text('${_current + 1} / ${widget.imagePaths.length}'),
+        title: Text(
+          '${_current + 1} / ${widget.imagePaths.length}',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: '保存到相册',
+            onPressed: _saving ? null : _saveCurrentImage,
+            color: Colors.white,
+            icon: _saving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.download_rounded, size: 22),
+          ),
+        ],
       ),
       body: PageView.builder(
         controller: _controller,

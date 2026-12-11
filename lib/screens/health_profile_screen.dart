@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/prefs_repository.dart';
 import '../models/health_profile.dart';
@@ -11,7 +12,8 @@ class HealthProfileScreen extends StatefulWidget {
   State<HealthProfileScreen> createState() => _HealthProfileScreenState();
 }
 
-class _HealthProfileScreenState extends State<HealthProfileScreen> {
+class _HealthProfileScreenState extends State<HealthProfileScreen>
+    with SingleTickerProviderStateMixin {
   final _nicknameCtrl = TextEditingController();
   final _customAllergenCtrl = TextEditingController();
   final _customAvoidCtrl = TextEditingController();
@@ -19,13 +21,65 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
 
   final Set<String> _goals = {};
   final Set<String> _allergens = {};
+  final Set<String> _customAllergens = {};
+  final Set<String> _hiddenPresetAllergens = {};
   final Set<String> _avoidIngredients = {};
+  final Set<String> _customAvoidIngredients = {};
+  final Set<String> _hiddenPresetAvoidIngredients = {};
   bool _loading = true;
+  bool _editingAllergens = false;
+  bool _editingAvoid = false;
+  late final AnimationController _jiggleCtrl;
 
   @override
   void initState() {
     super.initState();
+    _jiggleCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 135),
+    );
     _load();
+  }
+
+  List<String> get _allAllergenChoices => {
+        ...HealthProfile.presetAllergens
+            .where((e) => !_hiddenPresetAllergens.contains(e)),
+        ..._customAllergens,
+        ..._allergens,
+      }.toList();
+
+  List<String> get _allAvoidChoices => {
+        ...HealthProfile.presetAvoidIngredients
+            .where((e) => !_hiddenPresetAvoidIngredients.contains(e)),
+        ..._customAvoidIngredients,
+        ..._avoidIngredients,
+      }.toList();
+
+  void _syncJiggleAnimation() {
+    if (_editingAllergens || _editingAvoid) {
+      if (!_jiggleCtrl.isAnimating) {
+        _jiggleCtrl.repeat(reverse: true);
+      }
+    } else {
+      if (_jiggleCtrl.isAnimating) {
+        _jiggleCtrl.stop();
+      }
+      _jiggleCtrl.value = 0.5;
+    }
+  }
+
+  void _setEditingAllergens(bool editing) {
+    if (editing && _allAllergenChoices.isEmpty) return;
+    if (editing) HapticFeedback.mediumImpact();
+    setState(() => _editingAllergens = editing);
+    _syncJiggleAnimation();
+  }
+
+  void _setEditingAvoid(bool editing) {
+    if (editing && _allAvoidChoices.isEmpty) return;
+    if (editing) HapticFeedback.mediumImpact();
+    setState(() => _editingAvoid = editing);
+    _syncJiggleAnimation();
   }
 
   Future<void> _load() async {
@@ -35,7 +89,12 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
       _nicknameCtrl.text = profile.nickname;
       _goals.addAll(profile.goals);
       _allergens.addAll(profile.allergens);
+      _customAllergens.addAll(profile.customAllergens);
+      _hiddenPresetAllergens.addAll(profile.hiddenPresetAllergens);
       _avoidIngredients.addAll(profile.avoidIngredients);
+      _customAvoidIngredients.addAll(profile.customAvoidIngredients);
+      _hiddenPresetAvoidIngredients
+          .addAll(profile.hiddenPresetAvoidIngredients);
       _notesCtrl.text = profile.notes;
       _loading = false;
     });
@@ -43,6 +102,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
 
   @override
   void dispose() {
+    _jiggleCtrl.dispose();
     _nicknameCtrl.dispose();
     _customAllergenCtrl.dispose();
     _customAvoidCtrl.dispose();
@@ -54,6 +114,11 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     final text = _customAllergenCtrl.text.trim();
     if (text.isEmpty) return;
     setState(() {
+      if (HealthProfile.presetAllergens.contains(text)) {
+        _hiddenPresetAllergens.remove(text);
+      } else {
+        _customAllergens.add(text);
+      }
       _allergens.add(text);
       _customAllergenCtrl.clear();
     });
@@ -63,6 +128,11 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
     final text = _customAvoidCtrl.text.trim();
     if (text.isEmpty) return;
     setState(() {
+      if (HealthProfile.presetAvoidIngredients.contains(text)) {
+        _hiddenPresetAvoidIngredients.remove(text);
+      } else {
+        _customAvoidIngredients.add(text);
+      }
       _avoidIngredients.add(text);
       _customAvoidCtrl.clear();
     });
@@ -76,27 +146,28 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
           : _nicknameCtrl.text.trim(),
       goals: _goals.toList(),
       allergens: _allergens.toList(),
+      customAllergens: _customAllergens.toList(),
+      hiddenPresetAllergens: _hiddenPresetAllergens.toList(),
       avoidIngredients: _avoidIngredients.toList(),
+      customAvoidIngredients: _customAvoidIngredients.toList(),
+      hiddenPresetAvoidIngredients: _hiddenPresetAvoidIngredients.toList(),
       notes: _notesCtrl.text.trim(),
     );
     await PrefsRepository.instance.saveHealthProfile(profile);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('个人健康档案已保存，下次拍照自动生效')),
+      const SnackBar(
+        content: Text('个人健康档案已保存，下次拍照自动生效'),
+        duration: Duration(seconds: 2),
+      ),
     );
     Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final allAllergenChoices = {
-      ...HealthProfile.presetAllergens,
-      ..._allergens,
-    }.toList();
-    final allAvoidChoices = {
-      ...HealthProfile.presetAvoidIngredients,
-      ..._avoidIngredients,
-    }.toList();
+    final allAllergenChoices = _allAllergenChoices;
+    final allAvoidChoices = _allAvoidChoices;
 
     return Scaffold(
       appBar: AppBar(
@@ -215,20 +286,83 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '我的过敏原（命中时红色强警示）',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                '我的过敏原（命中时红色强警示）',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (_editingAllergens &&
+                                _hiddenPresetAllergens.isNotEmpty)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                onPressed: () => setState(
+                                  () => _hiddenPresetAllergens.clear(),
+                                ),
+                                child: const Text(
+                                  '恢复默认',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            if (_editingAllergens)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                onPressed: () => _setEditingAllergens(false),
+                                child: const Text(
+                                  '完成',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
+                        if (allAllergenChoices.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            _editingAllergens
+                                ? '点击右上角 × 删除过敏原标签'
+                                : '长按标签可删除',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: allAllergenChoices.map((item) {
+                          children: allAllergenChoices
+                              .asMap()
+                              .entries
+                              .map((entry) {
+                            final index = entry.key;
+                            final item = entry.value;
                             final selected = _allergens.contains(item);
-                            return FilterChip(
+                            final chip = FilterChip(
                               selected: selected,
                               selectedColor: AppColors.dangerBg,
                               checkmarkColor: AppColors.danger,
@@ -249,6 +383,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 ),
                               ),
                               onSelected: (v) {
+                                if (_editingAllergens) return;
                                 setState(() {
                                   if (v) {
                                     _allergens.add(item);
@@ -257,6 +392,29 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                   }
                                 });
                               },
+                            );
+                            return _JiggleDeletableChip(
+                              jiggleAnimation: _jiggleCtrl,
+                              index: index,
+                              editing: _editingAllergens,
+                              badgeColor: AppColors.danger,
+                              onLongPress: () => _setEditingAllergens(true),
+                              onDelete: () {
+                                setState(() {
+                                  _allergens.remove(item);
+                                  if (HealthProfile.presetAllergens
+                                      .contains(item)) {
+                                    _hiddenPresetAllergens.add(item);
+                                  } else {
+                                    _customAllergens.remove(item);
+                                  }
+                                  if (_allAllergenChoices.isEmpty) {
+                                    _editingAllergens = false;
+                                  }
+                                });
+                                _syncJiggleAnimation();
+                              },
+                              child: chip,
                             );
                           }).toList(),
                         ),
@@ -290,17 +448,65 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '重点避雷成分黑名单',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                '重点避雷成分黑名单',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (_editingAvoid &&
+                                _hiddenPresetAvoidIngredients.isNotEmpty)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                onPressed: () => setState(
+                                  () => _hiddenPresetAvoidIngredients.clear(),
+                                ),
+                                child: const Text(
+                                  '恢复默认',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            if (_editingAvoid)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                onPressed: () => _setEditingAvoid(false),
+                                child: const Text(
+                                  '完成',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          '配料表一旦出现这些成分，详情页会自动标红置顶',
-                          style: TextStyle(
+                        Text(
+                          _editingAvoid
+                              ? '点击右上角 × 删除避雷成分标签'
+                              : '配料表一旦出现这些成分，详情页会自动标红置顶（长按标签可删除）',
+                          style: const TextStyle(
                             fontSize: 12.5,
                             color: AppColors.textMuted,
                           ),
@@ -309,9 +515,14 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: allAvoidChoices.map((item) {
+                          children: allAvoidChoices
+                              .asMap()
+                              .entries
+                              .map((entry) {
+                            final index = entry.key;
+                            final item = entry.value;
                             final selected = _avoidIngredients.contains(item);
-                            return FilterChip(
+                            final chip = FilterChip(
                               selected: selected,
                               selectedColor: AppColors.cautionBg,
                               checkmarkColor: AppColors.caution,
@@ -332,6 +543,7 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                 ),
                               ),
                               onSelected: (v) {
+                                if (_editingAvoid) return;
                                 setState(() {
                                   if (v) {
                                     _avoidIngredients.add(item);
@@ -340,6 +552,29 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                                   }
                                 });
                               },
+                            );
+                            return _JiggleDeletableChip(
+                              jiggleAnimation: _jiggleCtrl,
+                              index: index,
+                              editing: _editingAvoid,
+                              badgeColor: AppColors.caution,
+                              onLongPress: () => _setEditingAvoid(true),
+                              onDelete: () {
+                                setState(() {
+                                  _avoidIngredients.remove(item);
+                                  if (HealthProfile.presetAvoidIngredients
+                                      .contains(item)) {
+                                    _hiddenPresetAvoidIngredients.add(item);
+                                  } else {
+                                    _customAvoidIngredients.remove(item);
+                                  }
+                                  if (_allAvoidChoices.isEmpty) {
+                                    _editingAvoid = false;
+                                  }
+                                });
+                                _syncJiggleAnimation();
+                              },
+                              child: chip,
                             );
                           }).toList(),
                         ),
@@ -409,6 +644,89 @@ class _HealthProfileScreenState extends State<HealthProfileScreen> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _JiggleDeletableChip extends StatelessWidget {
+  final Animation<double> jiggleAnimation;
+  final int index;
+  final bool editing;
+  final Color badgeColor;
+  final VoidCallback onLongPress;
+  final VoidCallback onDelete;
+  final Widget child;
+
+  const _JiggleDeletableChip({
+    required this.jiggleAnimation,
+    required this.index,
+    required this.editing,
+    required this.badgeColor,
+    required this.onLongPress,
+    required this.onDelete,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final content = GestureDetector(
+      onLongPress: editing ? null : onLongPress,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Padding(
+            padding: editing
+                ? const EdgeInsets.only(top: 5, right: 6)
+                : EdgeInsets.zero,
+            child: child,
+          ),
+          if (editing)
+            Positioned(
+              right: 0,
+              top: 0,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onDelete,
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: badgeColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.16),
+                        blurRadius: 4,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.close_rounded,
+                    size: 13,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (!editing) return content;
+
+    final dir = index.isEven ? 1.0 : -1.0;
+    return AnimatedBuilder(
+      animation: jiggleAnimation,
+      builder: (_, animatedChild) {
+        final angle = (jiggleAnimation.value - 0.5) * 0.075 * dir;
+        return Transform.rotate(
+          angle: angle,
+          child: animatedChild,
+        );
+      },
+      child: content,
     );
   }
 }

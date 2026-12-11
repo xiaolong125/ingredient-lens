@@ -158,19 +158,33 @@ class NutritionHelper {
     }
   }
 
-  /// Performs a deterministic client-side check against user's HealthProfile
-  /// and merges with AI-reported matches so personal risks are never missed.
+  /// Performs a deterministic client-side check against user's current HealthProfile.
+  /// Only reports matches for allergens currently selected by the user, preventing
+  /// stale or hallucinated AI matches from showing when no allergen is checked.
   static List<String> findMatchedAllergens(
     IngredientAnalysis analysis,
     HealthProfile profile,
   ) {
-    final matched = <String>{...analysis.personalizedAdvice.matchedAllergens};
-    for (final userAllergen in profile.allergens) {
-      final target = userAllergen.trim().toLowerCase();
-      if (target.isEmpty) continue;
+    final activeAllergens = profile.allergens
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (activeAllergens.isEmpty) return const [];
+
+    final matched = <String>{};
+    for (final userAllergen in activeAllergens) {
+      final target = userAllergen.toLowerCase();
+      for (final aiMatched in analysis.personalizedAdvice.matchedAllergens) {
+        final aiLower = aiMatched.trim().toLowerCase();
+        if (aiLower.isEmpty) continue;
+        if (aiLower.contains(target) || target.contains(aiLower)) {
+          matched.add(userAllergen);
+        }
+      }
       for (final detected in analysis.allergens) {
-        if (detected.toLowerCase().contains(target) ||
-            target.contains(detected.toLowerCase())) {
+        final detectedLower = detected.trim().toLowerCase();
+        if (detectedLower.isEmpty) continue;
+        if (detectedLower.contains(target) || target.contains(detectedLower)) {
           matched.add(userAllergen);
         }
       }
@@ -178,6 +192,9 @@ class NutritionHelper {
         if (item.name.toLowerCase().contains(target)) {
           matched.add(userAllergen);
         }
+      }
+      if (analysis.rawIngredientsText.toLowerCase().contains(target)) {
+        matched.add(userAllergen);
       }
     }
     return matched.toList();
@@ -187,15 +204,30 @@ class NutritionHelper {
     IngredientAnalysis analysis,
     HealthProfile profile,
   ) {
-    final matched = <String>{...analysis.personalizedAdvice.matchedAvoidList};
-    for (final avoid in profile.avoidIngredients) {
-      final target = avoid.trim().toLowerCase();
-      if (target.isEmpty) continue;
+    final activeAvoid = profile.avoidIngredients
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (activeAvoid.isEmpty) return const [];
+
+    final matched = <String>{};
+    for (final avoid in activeAvoid) {
+      final target = avoid.toLowerCase();
+      for (final aiMatched in analysis.personalizedAdvice.matchedAvoidList) {
+        final aiLower = aiMatched.trim().toLowerCase();
+        if (aiLower.isEmpty) continue;
+        if (aiLower.contains(target) || target.contains(aiLower)) {
+          matched.add(avoid);
+        }
+      }
       for (final item in analysis.ingredients) {
         if (item.name.toLowerCase().contains(target) ||
             item.explanation.toLowerCase().contains(target)) {
           matched.add(avoid);
         }
+      }
+      if (analysis.rawIngredientsText.toLowerCase().contains(target)) {
+        matched.add(avoid);
       }
     }
     return matched.toList();

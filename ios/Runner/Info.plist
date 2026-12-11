@@ -12,6 +12,8 @@
 	<string>需要相机权限以拍摄食品包装、配料表和营养成分表进行成分分析</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>需要相册权限以选择食品配料表照片进行分析</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>需要相册写入权限以保存包装与配料表照片到相册</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

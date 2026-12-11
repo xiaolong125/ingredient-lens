@@ -4,14 +4,22 @@ class HealthProfile {
   final String nickname;
   final List<String> goals;
   final List<String> allergens;
+  final List<String> customAllergens;
+  final List<String> hiddenPresetAllergens;
   final List<String> avoidIngredients;
+  final List<String> customAvoidIngredients;
+  final List<String> hiddenPresetAvoidIngredients;
   final String notes;
 
   const HealthProfile({
     this.nickname = '我',
     this.goals = const [],
     this.allergens = const [],
+    this.customAllergens = const [],
+    this.hiddenPresetAllergens = const [],
     this.avoidIngredients = const [],
+    this.customAvoidIngredients = const [],
+    this.hiddenPresetAvoidIngredients = const [],
     this.notes = '',
   });
 
@@ -61,21 +69,32 @@ class HealthProfile {
     String? nickname,
     List<String>? goals,
     List<String>? allergens,
+    List<String>? customAllergens,
+    List<String>? hiddenPresetAllergens,
     List<String>? avoidIngredients,
+    List<String>? customAvoidIngredients,
+    List<String>? hiddenPresetAvoidIngredients,
     String? notes,
   }) {
     return HealthProfile(
       nickname: nickname ?? this.nickname,
       goals: goals ?? this.goals,
       allergens: allergens ?? this.allergens,
+      customAllergens: customAllergens ?? this.customAllergens,
+      hiddenPresetAllergens:
+          hiddenPresetAllergens ?? this.hiddenPresetAllergens,
       avoidIngredients: avoidIngredients ?? this.avoidIngredients,
+      customAvoidIngredients:
+          customAvoidIngredients ?? this.customAvoidIngredients,
+      hiddenPresetAvoidIngredients:
+          hiddenPresetAvoidIngredients ?? this.hiddenPresetAvoidIngredients,
       notes: notes ?? this.notes,
     );
   }
 
   String toPromptContext() {
     if (isEmpty) {
-      return '用户暂未设置特殊健康档案，请按一般健康成年人标准给出个体化建议。';
+      return '用户暂未设置特殊健康档案（无个人过敏原、无重点避雷成分），matchedAllergens 和 matchedAvoidList 必须返回空数组 []，请按一般健康成年人标准给出个体化建议。';
     }
     final parts = <String>[];
     if (goals.isNotEmpty) {
@@ -83,11 +102,15 @@ class HealthProfile {
     }
     if (allergens.isNotEmpty) {
       parts.add('个人过敏原（必须重点核对并在 matchedAllergens 中返回命中项）：${allergens.join("、")}');
+    } else {
+      parts.add('个人过敏原：无（matchedAllergens 必须返回空数组 []）');
     }
     if (avoidIngredients.isNotEmpty) {
       parts.add(
         '重点避雷成分（必须逐一核对配料表并在 matchedAvoidList 中返回命中项）：${avoidIngredients.join("、")}',
       );
+    } else {
+      parts.add('重点避雷成分：无（matchedAvoidList 必须返回空数组 []）');
     }
     if (notes.trim().isNotEmpty) {
       parts.add('个人补充说明：${notes.trim()}');
@@ -99,20 +122,49 @@ class HealthProfile {
         'nickname': nickname,
         'goals': goals,
         'allergens': allergens,
+        'customAllergens': customAllergens,
+        'hiddenPresetAllergens': hiddenPresetAllergens,
         'avoidIngredients': avoidIngredients,
+        'customAvoidIngredients': customAvoidIngredients,
+        'hiddenPresetAvoidIngredients': hiddenPresetAvoidIngredients,
         'notes': notes,
       };
 
   String toJsonString() => jsonEncode(toJson());
 
   factory HealthProfile.fromJson(Map<String, dynamic> json) {
+    final allergens = _toStringList(json['allergens']);
+    final avoid = _toStringList(json['avoidIngredients']);
+    final savedCustomAllergens = _toStringList(json['customAllergens']);
+    final savedCustomAvoid = _toStringList(json['customAvoidIngredients']);
+    final hiddenAllergens = _toStringList(json['hiddenPresetAllergens'])
+        .where((e) => !allergens.contains(e))
+        .toList();
+    final hiddenAvoid = _toStringList(json['hiddenPresetAvoidIngredients'])
+        .where((e) => !avoid.contains(e))
+        .toList();
+
+    // Backward compatibility: keep any previously selected custom tags in custom lists.
+    final mergedCustomAllergens = {
+      ...savedCustomAllergens,
+      ...allergens.where((e) => !presetAllergens.contains(e)),
+    }.toList();
+    final mergedCustomAvoid = {
+      ...savedCustomAvoid,
+      ...avoid.where((e) => !presetAvoidIngredients.contains(e)),
+    }.toList();
+
     return HealthProfile(
       nickname: (json['nickname'] as String?)?.trim().isNotEmpty == true
           ? (json['nickname'] as String).trim()
           : '我',
       goals: _toStringList(json['goals']),
-      allergens: _toStringList(json['allergens']),
-      avoidIngredients: _toStringList(json['avoidIngredients']),
+      allergens: allergens,
+      customAllergens: mergedCustomAllergens,
+      hiddenPresetAllergens: hiddenAllergens,
+      avoidIngredients: avoid,
+      customAvoidIngredients: mergedCustomAvoid,
+      hiddenPresetAvoidIngredients: hiddenAvoid,
       notes: (json['notes'] as String?) ?? '',
     );
   }

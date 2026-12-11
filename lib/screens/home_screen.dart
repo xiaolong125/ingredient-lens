@@ -134,6 +134,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ..showSnackBar(
         SnackBar(
           content: Text('已删除「${record.productName}」'),
+          duration: const Duration(seconds: 2),
+          persist: false,
           action: SnackBarAction(
             label: '撤销',
             onPressed: () async {

@@ -13,6 +13,7 @@ import 'package:ingredient_lens/screens/settings_screen.dart';
 import 'package:ingredient_lens/services/ai_service.dart';
 import 'package:ingredient_lens/services/nutrition_helper.dart';
 import 'package:ingredient_lens/theme/app_theme.dart';
+import 'package:ingredient_lens/widgets/share_report_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -41,6 +42,28 @@ Here is the result:
       expect(analysis.ratingLevel, RatingLevel.preferred);
       expect(analysis.nutrition.items.first.unit, 'kcal');
       expect(analysis.nutrition.items.first.value, 400);
+      // Fallback when rawIngredientsText / rawNutritionRows are omitted
+      expect(analysis.displayRawNutritionRows.length, 1);
+      expect(analysis.displayRawNutritionRows.first.value, '400 kcal');
+    });
+
+    test('parses rawIngredientsText and rawNutritionRows verbatim', () {
+      const raw = '''
+{
+  "productName": "原味豆浆",
+  "score": 90,
+  "rawIngredientsText": "水、非转基因大豆",
+  "rawNutritionRows": [
+    {"name": "能量", "value": "140 kJ", "nrv": "2%"},
+    {"name": "蛋白质", "value": "2.8 g", "nrv": "5%"}
+  ]
+}
+''';
+      final analysis = IngredientAnalysis.fromJson(AiService.extractJsonMap(raw));
+      expect(analysis.displayRawIngredientsText, '水、非转基因大豆');
+      expect(analysis.displayRawNutritionRows.length, 2);
+      expect(analysis.displayRawNutritionRows.first.value, '140 kJ');
+      expect(analysis.displayRawNutritionRows.first.nrv, '2%');
     });
   });
 
@@ -129,6 +152,29 @@ Here is the result:
       expect(matchedAvoid, isNot(contains('阿斯巴甜')));
     });
 
+    test('returns empty allergen/avoid matches when none are checked in profile',
+        () {
+      final base = SampleData.buildStarterRecord().analysis;
+      final withStaleAiMatch = IngredientAnalysis.fromJson({
+        ...base.toJson(),
+        'personalizedAdvice': {
+          'verdict': 'test',
+          'matchedAllergens': ['麸质', '花生'],
+          'matchedAvoidList': ['人造奶油'],
+          'tips': <String>[],
+        },
+      });
+      const emptyProfile = HealthProfile();
+      expect(
+        NutritionHelper.findMatchedAllergens(withStaleAiMatch, emptyProfile),
+        isEmpty,
+      );
+      expect(
+        NutritionHelper.findMatchedAvoidList(withStaleAiMatch, emptyProfile),
+        isEmpty,
+      );
+    });
+
     test('aggregates key-focus ingredient stats', () {
       final sample = SampleData.buildStarterRecord();
       final stats = DatabaseHelper.computeKeyIngredientStats([sample, sample]);
@@ -159,9 +205,21 @@ Here is the result:
 
       expect(find.text('70'), findsOneWidget);
       expect(find.text('一般推荐'), findsOneWidget);
+      expect(find.byIcon(Icons.share_outlined), findsOneWidget);
       expect(find.text('要点速览'), findsOneWidget);
+      expect(find.text('识别原文核对'), findsOneWidget);
+      expect(find.text('识别到的配料表'), findsOneWidget);
+      expect(find.text('识别到的营养成分表'), findsOneWidget);
+      expect(find.text('2310 kJ'), findsOneWidget);
+
+      // Scroll down to verify the AI follow-up button is reachable and renders
+      await tester.drag(find.byType(ListView), const Offset(0, -300));
+      await tester.pumpAndSettle();
       expect(find.text('展开讲讲 · AI 追问'), findsOneWidget);
 
+      // Scroll back up to tap 个体化建议 tab
+      await tester.drag(find.byType(ListView), const Offset(0, 300));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('个体化建议'));
       await tester.pumpAndSettle();
       expect(find.textContaining('偶尔垫饥'), findsOneWidget);
@@ -194,6 +252,93 @@ Here is the result:
       );
       await tester.pumpAndSettle();
       expect(find.text('拍照识成分'), findsOneWidget);
+    });
+
+    testWidgets('ShareReportCard renders cleanly without overflow',
+        (tester) async {
+      tester.view.physicalSize = const Size(420, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final sample = SampleData.buildStarterRecord();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ShareReportCard(
+                record: sample,
+                matchedAllergens: const ['麸质'],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('配料镜'), findsOneWidget);
+      expect(find.text('AI 成分体检卡'), findsOneWidget);
+      expect(find.text('70'), findsOneWidget);
+      expect(find.text('2310 kJ'), findsOneWidget);
+      expect(find.textContaining('命中过敏原：麸质'), findsOneWidget);
+    });
+
+    testWidgets(
+        'HealthProfileScreen keeps custom allergen visible after unchecking',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: const HealthProfileScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scroll down to custom allergen input
+      await tester.drag(find.byType(ListView), const Offset(0, -350));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, '添加自定义过敏原（如：芒果、蚕豆）'),
+        '芒果',
+      );
+      await tester.tap(find.text('添加').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('芒果'), findsOneWidget);
+
+      // Uncheck '芒果': chip must stay visible (not disappear) and no delete button yet
+      await tester.tap(find.widgetWithText(FilterChip, '芒果'));
+      await tester.pumpAndSettle();
+      expect(find.text('芒果'), findsOneWidget);
+      expect(find.byIcon(Icons.close_rounded), findsNothing);
+
+      // Long-press a default allergen ('花生'): enters iOS-style jiggle edit mode
+      await tester.longPress(find.widgetWithText(FilterChip, '花生'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('完成'), findsOneWidget);
+      expect(find.byIcon(Icons.close_rounded), findsWidgets);
+
+      // Delete the custom allergen '芒果' (last close icon in the allergens wrap)
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('芒果'), findsNothing);
+
+      // Delete the first default allergen ('麸质') and verify '恢复默认' appears
+      await tester.tap(find.byIcon(Icons.close_rounded).first);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('麸质'), findsNothing);
+      expect(find.text('恢复默认'), findsOneWidget);
+
+      // Tap '完成' to exit edit mode
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('完成'), findsNothing);
+      expect(find.byIcon(Icons.close_rounded), findsNothing);
     });
   });
 }

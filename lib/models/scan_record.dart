@@ -298,6 +298,36 @@ class NutritionInfo {
       };
 }
 
+class RawNutritionRow {
+  final String name;
+  final String value;
+  final String nrv;
+
+  const RawNutritionRow({
+    required this.name,
+    required this.value,
+    this.nrv = '',
+  });
+
+  factory RawNutritionRow.fromJson(Map<String, dynamic> json) {
+    final rawNrv = _readString(json['nrv']);
+    final fallbackNrv = json['nrvPercent'] != null
+        ? '${_readString(json['nrvPercent']).replaceAll('%', '')}%'
+        : '';
+    return RawNutritionRow(
+      name: _readString(json['name'], fallback: '营养项'),
+      value: _readString(json['value']),
+      nrv: rawNrv.isNotEmpty ? rawNrv : fallbackNrv,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'value': value,
+        'nrv': nrv,
+      };
+}
+
 class EatingScenario {
   final String title;
   final String advice;
@@ -334,6 +364,8 @@ class IngredientAnalysis {
   final List<String> allergens;
   final NutritionInfo nutrition;
   final List<EatingScenario> scenarios;
+  final String rawIngredientsText;
+  final List<RawNutritionRow> rawNutritionRows;
 
   const IngredientAnalysis({
     required this.productName,
@@ -349,7 +381,33 @@ class IngredientAnalysis {
     required this.allergens,
     required this.nutrition,
     required this.scenarios,
+    this.rawIngredientsText = '',
+    this.rawNutritionRows = const [],
   });
+
+  String get displayRawIngredientsText {
+    final trimmed = rawIngredientsText.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    if (ingredients.isEmpty) return '';
+    return ingredients.map((e) => e.name).join('、');
+  }
+
+  List<RawNutritionRow> get displayRawNutritionRows {
+    if (rawNutritionRows.isNotEmpty) return rawNutritionRows;
+    if (nutrition.items.isEmpty) return const [];
+    return nutrition.items.map((item) {
+      final formattedVal = item.value == item.value.roundToDouble()
+          ? item.value.toStringAsFixed(0)
+          : item.value.toStringAsFixed(1);
+      final nrvText =
+          item.nrvPercent != null ? '${item.nrvPercent!.round()}%' : '';
+      return RawNutritionRow(
+        name: item.name,
+        value: '$formattedVal ${item.unit}',
+        nrv: nrvText,
+      );
+    }).toList();
+  }
 
   IngredientAnalysis copyWith({String? productName}) {
     return IngredientAnalysis(
@@ -366,6 +424,8 @@ class IngredientAnalysis {
       allergens: allergens,
       nutrition: nutrition,
       scenarios: scenarios,
+      rawIngredientsText: rawIngredientsText,
+      rawNutritionRows: rawNutritionRows,
     );
   }
 
@@ -402,6 +462,15 @@ class IngredientAnalysis {
             .toList()
         : <EatingScenario>[];
 
+    final rawNutRows = json['rawNutritionRows'];
+    final rawNutritionRows = rawNutRows is List
+        ? rawNutRows
+            .whereType<Map>()
+            .map((e) => RawNutritionRow.fromJson(Map<String, dynamic>.from(e)))
+            .where((e) => e.name.isNotEmpty || e.value.isNotEmpty)
+            .toList()
+        : <RawNutritionRow>[];
+
     return IngredientAnalysis(
       productName: _readString(json['productName'], fallback: '未命名食品'),
       category: _readString(json['category'], fallback: '包装食品'),
@@ -431,6 +500,8 @@ class IngredientAnalysis {
             : null,
       ),
       scenarios: scenarios,
+      rawIngredientsText: _readString(json['rawIngredientsText']),
+      rawNutritionRows: rawNutritionRows,
     );
   }
 
@@ -449,6 +520,8 @@ class IngredientAnalysis {
         'allergens': allergens,
         'nutrition': nutrition.toJson(),
         'scenarios': scenarios.map((e) => e.toJson()).toList(),
+        'rawIngredientsText': rawIngredientsText,
+        'rawNutritionRows': rawNutritionRows.map((e) => e.toJson()).toList(),
       };
 }
 
