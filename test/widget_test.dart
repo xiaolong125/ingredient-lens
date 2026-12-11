@@ -12,6 +12,7 @@ import 'package:ingredient_lens/screens/capture_screen.dart';
 import 'package:ingredient_lens/screens/compare_screen.dart';
 import 'package:ingredient_lens/screens/correction_screen.dart';
 import 'package:ingredient_lens/screens/detail_screen.dart';
+import 'package:ingredient_lens/screens/discover_screen.dart';
 import 'package:ingredient_lens/screens/health_profile_screen.dart';
 import 'package:ingredient_lens/screens/settings_screen.dart';
 import 'package:ingredient_lens/services/ai_service.dart';
@@ -540,6 +541,26 @@ Here is the result:
       await tester.enterText(find.byType(TextField), '小苏打');
       await tester.pumpAndSettle();
       expect(find.text('碳酸氢钠'), findsOneWidget);
+    });
+
+    testWidgets('DiscoverScreen renders setup card cleanly when unconfigured',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({'community_server_url_v1': ''});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: const DiscoverScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('发现榜单'), findsOneWidget);
+      expect(find.text('连接你的社区榜单服务器'), findsOneWidget);
+      expect(find.text('配置 VPS 服务器地址'), findsOneWidget);
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/ai_config.dart';
@@ -11,6 +13,8 @@ class PrefsRepository {
   static const _keyAiConfigStoreV2 = 'ai_config_store_v2';
   static const _keyHealthProfile = 'health_profile_v1';
   static const _keySampleSeeded = 'sample_seeded_v1';
+  static const _keyCommunityServerUrl = 'community_server_url_v1';
+  static const _keyAnonDeviceId = 'anon_device_id_v1';
 
   Future<AiConfigStore> loadAiConfigStore() async {
     final prefs = await SharedPreferences.getInstance();
@@ -88,5 +92,34 @@ class PrefsRepository {
   Future<void> markSampleSeeded() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keySampleSeeded, true);
+  }
+
+  static const defaultCommunityServerUrl = 'https://long.961230.xyz:2096';
+
+  Future<String> loadCommunityServerUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!prefs.containsKey(_keyCommunityServerUrl)) {
+      return defaultCommunityServerUrl;
+    }
+    return (prefs.getString(_keyCommunityServerUrl) ?? '').trim();
+  }
+
+  Future<void> saveCommunityServerUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyCommunityServerUrl, url.trim());
+  }
+
+  Future<String> getOrCreateAnonymousDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final existing = prefs.getString(_keyAnonDeviceId);
+    if (existing != null && existing.trim().isNotEmpty) {
+      return existing;
+    }
+    final rng = Random.secure();
+    final bytes = List<int>.generate(12, (_) => rng.nextInt(256));
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final created = 'dev_${DateTime.now().millisecondsSinceEpoch}_$hex';
+    await prefs.setString(_keyAnonDeviceId, created);
+    return created;
   }
 }

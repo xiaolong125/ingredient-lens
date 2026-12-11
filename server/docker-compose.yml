@@ -1,0 +1,12 @@
+services:
+  ingredient-lens-server:
+    build: .
+    container_name: ingredient-lens-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - ADDR=:8080
+      - DB_PATH=/data/community.db
+    volumes:
+      - ./data:/data

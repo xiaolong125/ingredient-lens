@@ -7,6 +7,7 @@ import '../data/database_helper.dart';
 import '../data/prefs_repository.dart';
 import '../models/health_profile.dart';
 import '../models/scan_record.dart';
+import '../services/community_service.dart';
 import '../services/nutrition_helper.dart';
 import '../services/share_service.dart';
 import '../theme/app_theme.dart';
@@ -15,12 +16,18 @@ import '../widgets/nutrition_card.dart';
 import '../widgets/score_bar.dart';
 import 'ai_chat_screen.dart';
 import 'correction_screen.dart';
+import 'discover_screen.dart';
 import 'health_profile_screen.dart';
 
 class DetailScreen extends StatefulWidget {
   final ScanRecord record;
+  final bool readOnlyCommunity;
 
-  const DetailScreen({super.key, required this.record});
+  const DetailScreen({
+    super.key,
+    required this.record,
+    this.readOnlyCommunity = false,
+  });
 
   @override
   State<DetailScreen> createState() => _DetailScreenState();
@@ -32,6 +39,7 @@ class _DetailScreenState extends State<DetailScreen> {
   int _selectedTab = 0; // 0 = 要点速览, 1 = 个体化建议
   bool _showRecognizedSource = true;
   bool _sharing = false;
+  bool _submittingCommunity = false;
   bool _dirty = false;
 
   @override
@@ -98,6 +106,74 @@ class _DetailScreenState extends State<DetailScreen> {
             duration: Duration(seconds: 2),
           ),
         );
+    }
+  }
+
+  Future<void> _submitToCommunity() async {
+    if (_submittingCommunity || widget.readOnlyCommunity) return;
+
+    var serverUrl = await PrefsRepository.instance.loadCommunityServerUrl();
+    if (!mounted) return;
+    if (serverUrl.isEmpty) {
+      final configured = await showCommunityServerDialog(context);
+      if (configured == null || configured.trim().isEmpty || !mounted) return;
+      serverUrl = configured.trim();
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('匿名分享到社区榜单？'),
+        content: Text(
+          '将匿名上传「${_record.productName}」的评分、配料与营养成分数据到社区榜单。\n\n'
+          '隐私保护：不会上传你的个人健康档案、API Key 或实拍原图。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认匿名分享'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _submittingCommunity = true);
+    try {
+      final deviceId =
+          await PrefsRepository.instance.getOrCreateAnonymousDeviceId();
+      await CommunityService.instance.submitReport(
+        baseUrl: serverUrl,
+        record: _record,
+        deviceId: deviceId,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('已匿名分享到社区榜单，感谢贡献！'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(e.toString()),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _submittingCommunity = false);
+      }
     }
   }
 
@@ -391,15 +467,16 @@ class _DetailScreenState extends State<DetailScreen> {
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: '编辑名称',
-                onPressed: _renameProduct,
-                icon: const Icon(
-                  Icons.edit_outlined,
-                  size: 18,
-                  color: AppColors.textMuted,
+              if (!widget.readOnlyCommunity)
+                IconButton(
+                  tooltip: '编辑名称',
+                  onPressed: _renameProduct,
+                  icon: const Icon(
+                    Icons.edit_outlined,
+                    size: 18,
+                    color: AppColors.textMuted,
+                  ),
                 ),
-              ),
             ],
           ),
           actions: [
@@ -416,21 +493,23 @@ class _DetailScreenState extends State<DetailScreen> {
                     )
                   : const Icon(Icons.share_outlined),
             ),
-            IconButton(
-              tooltip: _record.isFavorite ? '取消收藏' : '收藏',
-              onPressed: _toggleFavorite,
-              icon: Icon(
-                _record.isFavorite ? Icons.favorite : Icons.favorite_border,
-                color: _record.isFavorite
-                    ? AppColors.danger
-                    : AppColors.textPrimary,
+            if (!widget.readOnlyCommunity) ...[
+              IconButton(
+                tooltip: _record.isFavorite ? '取消收藏' : '收藏',
+                onPressed: _toggleFavorite,
+                icon: Icon(
+                  _record.isFavorite ? Icons.favorite : Icons.favorite_border,
+                  color: _record.isFavorite
+                      ? AppColors.danger
+                      : AppColors.textPrimary,
+                ),
               ),
-            ),
-            IconButton(
-              tooltip: '删除记录',
-              onPressed: _deleteRecord,
-              icon: const Icon(Icons.delete_outline),
-            ),
+              IconButton(
+                tooltip: '删除记录',
+                onPressed: _deleteRecord,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
           ],
         ),
         body: ListView(
@@ -850,6 +929,74 @@ class _DetailScreenState extends State<DetailScreen> {
                           const SizedBox(height: 16),
                       ],
                     ],
+                  ),
+                ),
+              ),
+            ],
+
+            if (!widget.readOnlyCommunity) ...[
+              const SizedBox(height: 14),
+              Card(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTap: _submittingCommunity ? null : _submitToCommunity,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: AppColors.primarySoft,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: _submittingCommunity
+                              ? const Padding(
+                                  padding: EdgeInsets.all(9),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.leaderboard_outlined,
+                                  size: 20,
+                                  color: AppColors.primary,
+                                ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '匿名分享到社区榜单',
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                '仅上传商品配料与营养评分，不含个人健康档案与原图',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          color: AppColors.textMuted,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

@@ -15,6 +15,7 @@ import 'additive_wiki_screen.dart';
 import 'capture_screen.dart';
 import 'compare_screen.dart';
 import 'detail_screen.dart';
+import 'discover_screen.dart';
 import 'health_profile_screen.dart';
 import 'settings_screen.dart';
 
@@ -280,6 +281,13 @@ class _HomeScreenState extends State<HomeScreen> {
       );
   }
 
+  Future<void> _openDiscover() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const DiscoverScreen()),
+    );
+  }
+
   Future<void> _openWiki() async {
     await Navigator.push(
       context,
@@ -459,11 +467,19 @@ class _HomeScreenState extends State<HomeScreen> {
                       Expanded(
                         child: _QuickToolButton(
                           icon: Icons.compare_arrows_rounded,
-                          label: '商品 PK 对比',
+                          label: '商品 PK',
                           onTap: _toggleCompareMode,
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _QuickToolButton(
+                          icon: Icons.leaderboard_outlined,
+                          label: '发现榜单',
+                          onTap: _openDiscover,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: _QuickToolButton(
                           icon: Icons.menu_book_outlined,
