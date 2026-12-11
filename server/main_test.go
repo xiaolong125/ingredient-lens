@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestCommunityServerFlow(t *testing.T) {
@@ -130,5 +131,47 @@ func TestCommunityServerFlow(t *testing.T) {
 	upvotes, upvoted = upvoteReq()
 	if upvotes != 0 || upvoted {
 		t.Fatalf("expected toggle off upvotes=0 upvoted=false, got %d %v", upvotes, upvoted)
+	}
+
+	// 6. Admin stats requires valid ADMIN_TOKEN and returns DAU/requests
+	srv.adminToken = "secret-admin-token"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/stats", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 without token, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/stats", nil)
+	req.Header.Set("Authorization", "Bearer secret-admin-token")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid token, got %d", rec.Code)
+	}
+	var snap StatsSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode stats snapshot: %v", err)
+	}
+	if snap.DAUToday < 1 || snap.TotalReports != 2 || snap.SubmitsToday != 2 {
+		t.Fatalf("unexpected stats snapshot: %+v", snap)
+	}
+
+	// 7. Feishu alert delivery & HMAC signature test
+	var gotFeishuPayload map[string]any
+	mockFeishu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotFeishuPayload)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success"}`))
+	}))
+	defer mockFeishu.Close()
+
+	alerter := newFeishuAlerter(AlertConfig{
+		FeishuWebhookURL: mockFeishu.URL,
+		FeishuSecret:     "test-secret",
+		RPMThreshold:     1,
+		Cooldown:         time.Minute,
+	})
+	alerter.CheckAndAlert(req.Context(), StatsSnapshot{RPM: 5, DAUToday: 3})
+	if gotFeishuPayload["msg_type"] != "text" || gotFeishuPayload["sign"] == "" {
+		t.Fatalf("expected signed feishu text alert, got: %+v", gotFeishuPayload)
 	}
 }

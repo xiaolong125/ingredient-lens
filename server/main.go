@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -25,15 +27,23 @@ import (
 
 const (
 	maxBodyBytes     = 256 * 1024 // 256 KB
+	maxReadPerMin    = 60
 	maxSubmissionsHr = 30
 	maxUpvotesHr     = 60
 	maxLimiterKeys   = 10000
+	maxConcurrent    = 50
 )
 
 type Server struct {
 	db            *sql.DB
+	readLimiter   *ipRateLimiter
 	submitLimiter *ipRateLimiter
 	upvoteLimiter *ipRateLimiter
+	sem           chan struct{}
+	stats         *StatsCollector
+	alerter       *FeishuAlerter
+	adminToken    string
+	stopMonitor   context.CancelFunc
 }
 
 type CommunityReport struct {
@@ -105,15 +115,49 @@ func NewServer(dbPath string) (*Server, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := initStatsSchema(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init stats schema: %w", err)
+	}
 
-	return &Server{
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &Server{
 		db:            db,
+		readLimiter:   newIPRateLimiter(maxReadPerMin, time.Minute),
 		submitLimiter: newIPRateLimiter(maxSubmissionsHr, time.Hour),
 		upvoteLimiter: newIPRateLimiter(maxUpvotesHr, time.Hour),
-	}, nil
+		sem:           make(chan struct{}, maxConcurrent),
+		stats:         newStatsCollector(db, dbPath),
+		alerter:       newFeishuAlerter(loadAlertConfigFromEnv()),
+		adminToken:    strings.TrimSpace(envOrDefault("ADMIN_TOKEN", "")),
+		stopMonitor:   cancel,
+	}
+
+	if srv.alerter.Enabled() {
+		go srv.runMonitorLoop(ctx)
+	}
+
+	return srv, nil
+}
+
+func (s *Server) runMonitorLoop(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			snap := s.stats.Snapshot(ctx, maxConcurrent, s.alerter.Enabled())
+			s.alerter.CheckAndAlert(ctx, snap)
+		}
+	}
 }
 
 func (s *Server) Close() error {
+	if s.stopMonitor != nil {
+		s.stopMonitor()
+	}
 	return s.db.Close()
 }
 
@@ -160,7 +204,154 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/reports", s.handleListReports)
 	mux.HandleFunc("POST /api/v1/reports", s.handleSubmitReport)
 	mux.HandleFunc("POST /api/v1/reports/{id}/upvote", s.handleToggleUpvote)
-	return corsMiddleware(mux)
+	mux.HandleFunc("GET /api/v1/admin/stats", s.handleAdminStats)
+	mux.HandleFunc("POST /api/v1/admin/test-alert", s.handleAdminTestAlert)
+	mux.HandleFunc("GET /admin", s.handleAdminDashboard)
+	return corsMiddleware(s.overloadMiddleware(mux))
+}
+
+func (s *Server) overloadMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case s.sem <- struct{}{}:
+			s.stats.inFlight.Add(1)
+			defer func() {
+				s.stats.inFlight.Add(-1)
+				<-s.sem
+			}()
+			next.ServeHTTP(w, r)
+		default:
+			s.stats.RecordOverloaded()
+			writeError(w, http.StatusServiceUnavailable, "服务当前繁忙，请稍后再试")
+		}
+	})
+}
+
+func (s *Server) isAdminAuthorized(r *http.Request) bool {
+	if s.adminToken == "" {
+		return false
+	}
+	provided := ""
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		provided = strings.TrimSpace(auth[7:])
+	}
+	if provided == "" {
+		provided = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if len(provided) != len(s.adminToken) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.adminToken)) == 1
+}
+
+func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorized(r) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	snap := s.stats.Snapshot(r.Context(), maxConcurrent, s.alerter.Enabled())
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleAdminTestAlert(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorized(r) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	snap := s.stats.Snapshot(r.Context(), maxConcurrent, s.alerter.Enabled())
+	msg := fmt.Sprintf(
+		"✅【配料镜 VPS 监控测试】\n飞书报警通道已连通！\n• 今日 DAU：%d（累计设备 %d）\n• 今日请求：%d | 当前 RPM：%d\n• 榜单总数：%d | 数据库：%.2f MB\n• VPS 内存：%.1f%% | 负载：%.2f",
+		snap.DAUToday,
+		snap.TotalDevices,
+		snap.RequestsToday,
+		snap.RPM,
+		snap.TotalReports,
+		snap.DBSizeMB,
+		snap.SysMemUsedPct,
+		snap.SysLoad1m,
+	)
+	if err := s.alerter.SendText(r.Context(), msg); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已发送测试通知到飞书"})
+}
+
+func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorized(r) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	snap := s.stats.Snapshot(r.Context(), maxConcurrent, s.alerter.Enabled())
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	feishuStatus := "未配置 FEISHU_WEBHOOK_URL"
+	if snap.FeishuConfigured {
+		feishuStatus = "已启用"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>配料镜 · 社区监控面板</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f7f4;color:#1a221c;margin:0;padding:16px}
+.wrap{max-width:640px;margin:0 auto}
+h1{font-size:20px;margin:0 0 12px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.card{background:#fff;border:1px solid #e6ebe4;border-radius:14px;padding:14px}
+.k{font-size:12px;color:#5d6a60}
+.v{font-size:22px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums}
+.sub{font-size:11px;color:#8c978e;margin-top:3px}
+.bar{display:flex;gap:10px;margin:14px 0}
+button{flex:1;padding:11px;border-radius:12px;border:0;font-size:14px;font-weight:700;cursor:pointer}
+.btn-p{background:#2e9e5b;color:#fff}
+.btn-s{background:#e6f6ec;color:#2e9e5b}
+#msg{font-size:13px;margin-top:8px;color:#2e9e5b}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>🌿 配料镜 · VPS 监控面板</h1>
+<div class="grid">
+  <div class="card"><div class="k">今日活跃设备 (DAU)</div><div class="v">%d</div><div class="sub">累计设备：%d</div></div>
+  <div class="card"><div class="k">榜单商品总数</div><div class="v">%d</div><div class="sub">今日新增：%d</div></div>
+  <div class="card"><div class="k">今日请求 / RPM</div><div class="v">%d / %d</div><div class="sub">当前并发：%d / %d</div></div>
+  <div class="card"><div class="k">限流 / 熔断拦截</div><div class="v">%d / %d</div><div class="sub">近 5 分钟限流：%d</div></div>
+  <div class="card"><div class="k">VPS 负载 / 内存</div><div class="v">%.2f / %.1f%%</div><div class="sub">Go 内存：%.1f MB</div></div>
+  <div class="card"><div class="k">数据库 / 飞书告警</div><div class="v">%.2f MB</div><div class="sub">飞书：%s</div></div>
+</div>
+<div class="bar">
+  <button class="btn-s" onclick="location.reload()">刷新数据</button>
+  <button class="btn-p" onclick="testAlert()">发送测试告警到飞书</button>
+</div>
+<div id="msg"></div>
+</div>
+<script>
+async function testAlert(){
+  const m=document.getElementById('msg');
+  m.textContent='发送中...';
+  try{
+    const r=await fetch('/api/v1/admin/test-alert?token='+encodeURIComponent(%q),{method:'POST'});
+    const d=await r.json();
+    m.style.color=r.ok?'#2e9e5b':'#d64545';
+    m.textContent=d.message||d.error||('HTTP '+r.status);
+  }catch(e){m.style.color='#d64545';m.textContent='发送失败: '+e;}
+}
+</script>
+</body>
+</html>`,
+		snap.DAUToday, snap.TotalDevices,
+		snap.TotalReports, snap.SubmitsToday,
+		snap.RequestsToday, snap.RPM, snap.InFlight, snap.MaxConcurrent,
+		snap.RateLimitedToday, snap.OverloadedToday, snap.RateLimited5m,
+		snap.SysLoad1m, snap.SysMemUsedPct, snap.GoMemAllocMB,
+		snap.DBSizeMB, feishuStatus,
+		token,
+	)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +365,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !s.readLimiter.allow(ip) {
+		s.stats.RecordRateLimited()
+		writeError(w, http.StatusTooManyRequests, "刷新过于频繁，请稍后再试")
+		return
+	}
+
 	q := r.URL.Query()
 	tab := strings.ToLower(strings.TrimSpace(q.Get("tab")))
 	if tab == "" {
@@ -185,6 +383,11 @@ func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
 	deviceHash := ""
 	if deviceID != "" {
 		deviceHash = hashDeviceID(deviceID)
+	}
+	if deviceHash != "" {
+		s.stats.RecordRequest(deviceHash)
+	} else {
+		s.stats.RecordRequest(hashDeviceID("ip:" + ip))
 	}
 
 	limit := parseIntParam(q.Get("limit"), 30, 1, 100)
@@ -313,7 +516,9 @@ func (s *Server) loadCategories(r *http.Request) []string {
 }
 
 func (s *Server) handleSubmitReport(w http.ResponseWriter, r *http.Request) {
-	if !s.submitLimiter.allow(clientIP(r)) {
+	ip := clientIP(r)
+	if !s.submitLimiter.allow(ip) {
+		s.stats.RecordRateLimited()
 		writeError(w, http.StatusTooManyRequests, "提交过于频繁，请稍后再试")
 		return
 	}
@@ -388,6 +593,8 @@ func (s *Server) handleSubmitReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "保存榜单记录失败")
 		return
 	}
+	s.stats.RecordRequest(deviceHash)
+	s.stats.RecordSubmit()
 
 	writeJSON(w, http.StatusCreated, CommunityReport{
 		ID:             id,
@@ -404,7 +611,9 @@ func (s *Server) handleSubmitReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleToggleUpvote(w http.ResponseWriter, r *http.Request) {
-	if !s.upvoteLimiter.allow(clientIP(r)) {
+	ip := clientIP(r)
+	if !s.upvoteLimiter.allow(ip) {
+		s.stats.RecordRateLimited()
 		writeError(w, http.StatusTooManyRequests, "点赞过于频繁，请稍后再试")
 		return
 	}

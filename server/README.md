@@ -44,3 +44,22 @@ lens.yourdomain.com {
 | `GET` | `/api/v1/reports` | 分页获取榜单（参数：`tab=red\|black\|latest\|hot`、`category`、`q`、`deviceId`） |
 | `POST` | `/api/v1/reports` | 匿名提交商品分析报告（自动剔除个人隐私字段） |
 | `POST` | `/api/v1/reports/{id}/upvote` | 匿名点赞/取消点赞 |
+| `GET` | `/api/v1/admin/stats` | 管理员实时统计 JSON（需 `ADMIN_TOKEN`） |
+| `GET` | `/admin?token=<ADMIN_TOKEN>` | 手机/浏览器友好的实时监控看板 |
+| `POST` | `/api/v1/admin/test-alert` | 发送一条测试告警到飞书（需 `ADMIN_TOKEN`） |
+
+## 监控、飞书告警与防挤爆环境变量
+
+可在 `.env` 或 systemd `EnvironmentFile` 中配置：
+
+```env
+ADMIN_TOKEN=替换为你自己的随机密钥
+FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/你的机器人ID
+FEISHU_SECRET=可选_若开启飞书签名校验则填写
+ALERT_RPM_THRESHOLD=120
+ALERT_RATELIMIT_THRESHOLD=30
+ALERT_MEM_PCT_THRESHOLD=85
+ALERT_LOAD_THRESHOLD=2.0
+ALERT_DB_MB_THRESHOLD=200
+ALERT_COOLDOWN_MIN=15
+```
