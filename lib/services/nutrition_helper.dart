@@ -4,7 +4,55 @@ import '../models/health_profile.dart';
 import '../models/scan_record.dart';
 import '../theme/app_theme.dart';
 
+class ParsedNutritionBasis {
+  final double amount;
+  final String unit; // 'g' or 'mL'
+
+  const ParsedNutritionBasis({
+    required this.amount,
+    required this.unit,
+  });
+
+  bool get isLiquid => unit.toLowerCase() == 'ml';
+
+  String formatAmount(double val) {
+    final text = val == val.roundToDouble()
+        ? val.toStringAsFixed(0)
+        : val.toStringAsFixed(1);
+    return '$text$unit';
+  }
+}
+
 class NutritionHelper {
+  /// Parses a nutrition basis string like "每 100g", "每 100mL", "每 30克" into
+  /// a numeric base amount and normalized unit ("g" or "mL").
+  static ParsedNutritionBasis parseBasis(String basis) {
+    final lower = basis.toLowerCase();
+    final isLiquid = lower.contains('ml') || basis.contains('毫升');
+    final unit = isLiquid ? 'mL' : 'g';
+    final match = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(basis);
+    final parsed = match != null ? double.tryParse(match.group(1)!) : null;
+    final amount = (parsed != null && parsed > 0) ? parsed : 100.0;
+    return ParsedNutritionBasis(amount: amount, unit: unit);
+  }
+
+  /// Returns a scaled copy of [item] for an actual serving factor (e.g., 0.5x or 2.5x).
+  static NutritionItem scaleItem(NutritionItem item, double factor) {
+    if ((factor - 1.0).abs() < 0.001) return item;
+    final scaledVal = item.value * factor;
+    final scaledNrv =
+        item.nrvPercent != null ? item.nrvPercent! * factor : null;
+    return NutritionItem(
+      key: item.key,
+      name: item.name,
+      value: scaledVal,
+      unit: item.unit,
+      nrvPercent: scaledNrv,
+      level: item.level,
+      analogy: item.analogy,
+    );
+  }
+
   static String formatValueWithUnit(NutritionItem item) {
     final formatted = item.value == item.value.roundToDouble()
         ? item.value.toStringAsFixed(0)

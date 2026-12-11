@@ -14,6 +14,7 @@ import '../widgets/allergen_grid.dart';
 import '../widgets/nutrition_card.dart';
 import '../widgets/score_bar.dart';
 import 'ai_chat_screen.dart';
+import 'correction_screen.dart';
 import 'health_profile_screen.dart';
 
 class DetailScreen extends StatefulWidget {
@@ -74,6 +75,29 @@ class _DetailScreenState extends State<DetailScreen> {
       if (mounted) {
         setState(() => _sharing = false);
       }
+    }
+  }
+
+  Future<void> _openCorrection() async {
+    final updated = await Navigator.push<ScanRecord>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CorrectionScreen(record: _record),
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _record = updated;
+        _dirty = true;
+      });
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('已按修正内容重新分析并更新报告'),
+            duration: Duration(seconds: 2),
+          ),
+        );
     }
   }
 
@@ -646,6 +670,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             onViewPhoto: validPhotos.isNotEmpty
                                 ? () => _openPhotoViewer(0)
                                 : null,
+                            onCorrect: _openCorrection,
                           ),
                         ] else
                           _PersonalizedSection(
@@ -963,6 +988,7 @@ class _RecognizedSourceSection extends StatelessWidget {
   final bool hasPhotos;
   final VoidCallback onToggle;
   final VoidCallback? onViewPhoto;
+  final VoidCallback onCorrect;
 
   const _RecognizedSourceSection({
     required this.analysis,
@@ -970,6 +996,7 @@ class _RecognizedSourceSection extends StatelessWidget {
     required this.hasPhotos,
     required this.onToggle,
     this.onViewPhoto,
+    required this.onCorrect,
   });
 
   @override
@@ -1038,8 +1065,31 @@ class _RecognizedSourceSection extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 6),
                   ],
+                  GestureDetector(
+                    onTap: onCorrect,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: const Text(
+                        '纠错重算',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
                   Icon(
                     expanded
                         ? Icons.keyboard_arrow_up_rounded

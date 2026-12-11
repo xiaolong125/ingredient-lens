@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -178,6 +179,86 @@ JSON 必须严格遵守以下结构与字段名：
     return IngredientAnalysis.fromJson(jsonMap);
   }
 
+  /// Re-runs structured AI analysis strictly based on user-corrected raw OCR text
+  /// and nutrition rows (without re-uploading images).
+  Future<IngredientAnalysis> reanalyzeFromCorrectedText({
+    required AiConfig config,
+    required String productName,
+    required String rawIngredientsText,
+    required String nutritionBasis,
+    required List<RawNutritionRow> rawNutritionRows,
+    required HealthProfile profile,
+    String userNote = '',
+  }) async {
+    _ensureConfigured(config);
+
+    final nutBuffer = StringBuffer();
+    if (rawNutritionRows.isEmpty) {
+      nutBuffer.writeln('（未提供营养成分表）');
+    } else {
+      for (final row in rawNutritionRows) {
+        final nrvPart = row.nrv.trim().isNotEmpty ? ' | NRV ${row.nrv.trim()}' : '';
+        nutBuffer.writeln('- ${row.name.trim()}：${row.value.trim()}$nrvPart');
+      }
+    }
+
+    final userPromptBuffer = StringBuffer()
+      ..writeln('用户已对照实拍食品包装，手动核对并修正了以下配料表和营养成分表原文。')
+      ..writeln('请你严格完全基于下面修正后的真实信息重新进行成分拆解、评分与营养评估，返回严格合法的 JSON：')
+      ..writeln('注意：请将下面修正后的原文原样保留在 rawIngredientsText 和 rawNutritionRows 字段中，严禁篡改或编造未提及的配料与数值。')
+      ..writeln()
+      ..writeln('【产品名称】${productName.trim().isEmpty ? "未命名食品" : productName.trim()}')
+      ..writeln()
+      ..writeln('【已核对的配料表原文】')
+      ..writeln(
+        rawIngredientsText.trim().isEmpty
+            ? '（未提供配料表）'
+            : rawIngredientsText.trim(),
+      )
+      ..writeln()
+      ..writeln('【已核对的营养成分表（基准：${nutritionBasis.trim().isEmpty ? "每 100g" : nutritionBasis.trim()}）】')
+      ..write(nutBuffer.toString())
+      ..writeln()
+      ..writeln('【用户个人健康档案】')
+      ..writeln(profile.toPromptContext());
+
+    if (userNote.trim().isNotEmpty) {
+      userPromptBuffer
+        ..writeln()
+        ..writeln('【本次食用场景/特别备注】')
+        ..writeln(userNote.trim());
+    }
+
+    final rawReply = switch (config.providerType) {
+      AiProviderType.geminiNative => await _callGemini(
+          config: config,
+          systemPrompt: _analysisSystemPrompt,
+          userPrompt: userPromptBuffer.toString(),
+          images: const [],
+          expectJson: true,
+          timeout: _analyzeTimeout,
+        ),
+      AiProviderType.openAiCompatible => await _callOpenAiVision(
+          config: config,
+          systemPrompt: _analysisSystemPrompt,
+          userPrompt: userPromptBuffer.toString(),
+          images: const [],
+          expectJson: true,
+          timeout: _analyzeTimeout,
+        ),
+    };
+
+    final jsonMap = extractJsonMap(rawReply);
+    // Preserve the exact user-corrected raw fields so nothing gets altered back.
+    jsonMap['rawIngredientsText'] = rawIngredientsText.trim();
+    jsonMap['rawNutritionRows'] =
+        rawNutritionRows.map((e) => e.toJson()).toList();
+    if (productName.trim().isNotEmpty) {
+      jsonMap['productName'] = productName.trim();
+    }
+    return IngredientAnalysis.fromJson(jsonMap);
+  }
+
   Future<String> askFollowUp({
     required AiConfig config,
     required ScanRecord record,
@@ -210,6 +291,57 @@ ${profile.toPromptContext()}
           systemPrompt: systemPrompt,
           history: history,
           question: question,
+        ),
+    };
+  }
+
+  Future<String> compareProducts({
+    required AiConfig config,
+    required List<ScanRecord> records,
+    required HealthProfile profile,
+  }) async {
+    _ensureConfigured(config);
+
+    const systemPrompt = '''
+你是“配料镜”的超市选品营养顾问。用户正在多款食品之间做选购对比，请你基于这些商品的真实配料、营养数据以及用户的个人健康档案，给出简洁、直接、实用的中文对比结论：
+1. 第一行直接给出推荐排序或首选结论（例如：「首选推荐：商品 B（xxx） > 商品 A > 商品 C」）；
+2. 用 3~4 条简短要点说明核心差异（配料清洁度、添加糖/钠/脂肪/蛋白质差异、是否命中用户健康目标或过敏原）；
+3. 最后给一句具体选购或食用份量建议。
+不要编造数据，总字数控制在 320 字以内，便于在超市货架前一眼看完。
+''';
+
+    const labels = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    final buffer = StringBuffer();
+    for (var i = 0; i < records.length; i++) {
+      final r = records[i];
+      final tag = i < labels.length ? labels[i] : '${i + 1}';
+      buffer
+        ..writeln('【商品 $tag】${r.productName}（${r.score} 分 · ${r.ratingLevel.label}）')
+        ..writeln(jsonEncode(r.analysis.toJson()))
+        ..writeln();
+    }
+    buffer
+      ..writeln('【用户个人健康档案】')
+      ..writeln(profile.toPromptContext())
+      ..writeln()
+      ..writeln('请帮我对比以上 ${records.length} 款商品，直接告诉我更推荐买哪一款以及核心原因。');
+
+    return switch (config.providerType) {
+      AiProviderType.geminiNative => await _callGemini(
+          config: config,
+          systemPrompt: systemPrompt,
+          userPrompt: buffer.toString(),
+          images: const [],
+          expectJson: false,
+          timeout: _chatTimeout,
+        ),
+      AiProviderType.openAiCompatible => await _callOpenAiVision(
+          config: config,
+          systemPrompt: systemPrompt,
+          userPrompt: buffer.toString(),
+          images: const [],
+          expectJson: false,
+          timeout: _chatTimeout,
         ),
     };
   }
@@ -343,6 +475,12 @@ ${profile.toPromptContext()}
 
     var response = await send(includeJsonFormat: expectJson);
 
+    // Retry once on transient overload / rate-limit (HTTP 429 / 503).
+    if (response.statusCode == 503 || response.statusCode == 429) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      response = await send(includeJsonFormat: expectJson);
+    }
+
     // Some OpenAI-compatible gateways reject response_format on vision models; fallback automatically.
     if (expectJson && response.statusCode == 400) {
       response = await send(includeJsonFormat: false);
@@ -365,7 +503,7 @@ ${profile.toPromptContext()}
       {'role': 'user', 'content': question},
     ];
 
-    final response = await http
+    Future<http.Response> sendChat() => http
         .post(
           uri,
           headers: {
@@ -380,6 +518,12 @@ ${profile.toPromptContext()}
         )
         .timeout(_chatTimeout);
 
+    var response = await sendChat();
+    if (response.statusCode == 503 || response.statusCode == 429) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      response = await sendChat();
+    }
+
     return _parseOpenAiResponse(response);
   }
 
@@ -387,7 +531,7 @@ ${profile.toPromptContext()}
     final bodyText = utf8.decode(response.bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AiServiceException(
-        '接口请求失败 (HTTP ${response.statusCode})：${_extractErrorMessage(bodyText)}',
+        _friendlyHttpError('接口', response.statusCode, bodyText),
       );
     }
     final decoded = jsonDecode(bodyText);
@@ -452,13 +596,19 @@ ${profile.toPromptContext()}
       },
     };
 
-    final response = await http
+    Future<http.Response> sendRequest() => http
         .post(
           uri,
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode(payload),
         )
         .timeout(timeout);
+
+    var response = await sendRequest();
+    if (response.statusCode == 503 || response.statusCode == 429) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      response = await sendRequest();
+    }
 
     return _parseGeminiResponse(response);
   }
@@ -486,7 +636,7 @@ ${profile.toPromptContext()}
       },
     ];
 
-    final response = await http
+    Future<http.Response> sendChat() => http
         .post(
           uri,
           headers: {'Content-Type': 'application/json'},
@@ -502,6 +652,12 @@ ${profile.toPromptContext()}
         )
         .timeout(_chatTimeout);
 
+    var response = await sendChat();
+    if (response.statusCode == 503 || response.statusCode == 429) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      response = await sendChat();
+    }
+
     return _parseGeminiResponse(response);
   }
 
@@ -509,7 +665,7 @@ ${profile.toPromptContext()}
     final bodyText = utf8.decode(response.bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AiServiceException(
-        'Gemini 请求失败 (HTTP ${response.statusCode})：${_extractErrorMessage(bodyText)}',
+        _friendlyHttpError('Gemini', response.statusCode, bodyText),
       );
     }
     final decoded = jsonDecode(bodyText);
@@ -531,6 +687,34 @@ ${profile.toPromptContext()}
       if (text.isNotEmpty) return text;
     }
     throw const AiServiceException('Gemini 返回文本为空');
+  }
+
+  String _friendlyHttpError(String provider, int statusCode, String bodyText) {
+    if (statusCode == 503) {
+      return '$provider 服务端当前高峰拥堵（HTTP 503），已自动重试仍繁忙，建议稍后再试或切换其他备用模型。';
+    }
+    if (statusCode == 429) {
+      return '$provider 请求过于频繁或配额已达上限（HTTP 429），建议稍后再试或切换其他备用模型。';
+    }
+    if (statusCode == 401 || statusCode == 403) {
+      return '$provider 鉴权失败（HTTP $statusCode），请检查 API Key 是否正确或是否有该模型访问权限。';
+    }
+    if (statusCode == 404) {
+      return '$provider 接口或模型不存在（HTTP 404），请检查 Base URL 与模型名称配置。';
+    }
+    return '$provider 请求失败 (HTTP $statusCode)：${_extractErrorMessage(bodyText)}';
+  }
+
+  /// Translates low-level network/timeout exceptions into readable Chinese messages.
+  static String formatFriendlyError(Object error) {
+    if (error is AiServiceException) return error.message;
+    if (error is TimeoutException) {
+      return 'AI 分析响应超时，请检查网络连接，或切换响应更快的模型重试。';
+    }
+    if (error is SocketException) {
+      return '无法连接到模型服务器，请检查手机网络或代理设置后重试。';
+    }
+    return error.toString();
   }
 
   String _extractErrorMessage(String bodyText) {

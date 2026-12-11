@@ -8,34 +8,28 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../models/health_profile.dart';
 import '../models/scan_record.dart';
+import '../widgets/share_compare_card.dart';
 import '../widgets/share_report_card.dart';
 
 class ShareService {
   ShareService._();
   static final ShareService instance = ShareService._();
 
-  /// Renders [ShareReportCard] offscreen as a crisp PNG byte buffer.
-  Future<Uint8List> renderReportCardPng({
+  Future<Uint8List> _renderWidgetToPng({
     required BuildContext context,
-    required ScanRecord record,
-    List<String> matchedAllergens = const [],
-    List<String> matchedAvoid = const [],
+    required Widget child,
+    List<String> precachePhotoPaths = const [],
     double pixelRatio = 2.8,
   }) async {
     final overlay = Overlay.of(context);
 
-    // Precache the first valid product photo so Image.file is decoded before capture.
-    final validPhoto = record.imagePaths
-        .where((path) => File(path).existsSync())
-        .cast<String?>()
-        .firstWhere((_) => true, orElse: () => null);
-    if (validPhoto != null && context.mounted) {
+    for (final photoPath in precachePhotoPaths) {
+      if (!File(photoPath).existsSync() || !context.mounted) continue;
       try {
-        await precacheImage(FileImage(File(validPhoto)), context);
-      } catch (_) {
-        // Proceed even if photo precaching fails.
-      }
+        await precacheImage(FileImage(File(photoPath)), context);
+      } catch (_) {}
     }
 
     final boundaryKey = GlobalKey();
@@ -48,11 +42,7 @@ class ShareService {
             type: MaterialType.transparency,
             child: RepaintBoundary(
               key: boundaryKey,
-              child: ShareReportCard(
-                record: record,
-                matchedAllergens: matchedAllergens,
-                matchedAvoid: matchedAvoid,
-              ),
+              child: child,
             ),
           ),
         ),
@@ -61,7 +51,6 @@ class ShareService {
 
     overlay.insert(entry);
     try {
-      // Wait for layout & paint to settle.
       await WidgetsBinding.instance.endOfFrame;
       await Future<void>.delayed(const Duration(milliseconds: 30));
       await WidgetsBinding.instance.endOfFrame;
@@ -87,28 +76,15 @@ class ShareService {
     }
   }
 
-  /// Generates the report card PNG and opens the native OS share sheet.
-  Future<void> shareReportImage({
-    required BuildContext context,
-    required ScanRecord record,
-    List<String> matchedAllergens = const [],
-    List<String> matchedAvoid = const [],
-  }) async {
-    final bytes = await renderReportCardPng(
-      context: context,
-      record: record,
-      matchedAllergens: matchedAllergens,
-      matchedAvoid: matchedAvoid,
-    );
-
+  Future<void> _sharePngBytes(Uint8List bytes, String baseFileName) async {
     final tempDir = await getTemporaryDirectory();
-    final safeName = record.productName
+    final safeName = baseFileName
         .replaceAll(RegExp(r'[^\u4e00-\u9fa5a-zA-Z0-9_-]'), '_')
         .replaceAll(RegExp(r'_+'), '_');
     final trimmedName =
-        safeName.length > 24 ? safeName.substring(0, 24) : safeName;
+        safeName.length > 28 ? safeName.substring(0, 28) : safeName;
     final fileName =
-        '配料镜_${trimmedName.isEmpty ? "报告" : trimmedName}_${DateTime.now().millisecondsSinceEpoch}.png';
+        '${trimmedName.isEmpty ? "配料镜报告" : trimmedName}_${DateTime.now().millisecondsSinceEpoch}.png';
     final filePath = p.join(tempDir.path, fileName);
     final file = File(filePath);
     await file.writeAsBytes(bytes, flush: true);
@@ -124,5 +100,71 @@ class ShareService {
         ],
       ),
     );
+  }
+
+  /// Renders [ShareReportCard] offscreen as a crisp PNG byte buffer.
+  Future<Uint8List> renderReportCardPng({
+    required BuildContext context,
+    required ScanRecord record,
+    List<String> matchedAllergens = const [],
+    List<String> matchedAvoid = const [],
+    double pixelRatio = 2.8,
+  }) async {
+    final firstValid = record.imagePaths
+        .where((path) => File(path).existsSync())
+        .take(1)
+        .toList();
+    return _renderWidgetToPng(
+      context: context,
+      precachePhotoPaths: firstValid,
+      pixelRatio: pixelRatio,
+      child: ShareReportCard(
+        record: record,
+        matchedAllergens: matchedAllergens,
+        matchedAvoid: matchedAvoid,
+      ),
+    );
+  }
+
+  /// Generates the single-product report card PNG and opens the native OS share sheet.
+  Future<void> shareReportImage({
+    required BuildContext context,
+    required ScanRecord record,
+    List<String> matchedAllergens = const [],
+    List<String> matchedAvoid = const [],
+  }) async {
+    final bytes = await renderReportCardPng(
+      context: context,
+      record: record,
+      matchedAllergens: matchedAllergens,
+      matchedAvoid: matchedAvoid,
+    );
+    await _sharePngBytes(bytes, '配料镜_${record.productName}');
+  }
+
+  /// Generates the multi-product PK comparison card PNG and opens the native OS share sheet.
+  Future<void> shareCompareImage({
+    required BuildContext context,
+    required List<ScanRecord> records,
+    required HealthProfile profile,
+    String aiVerdict = '',
+    DateTime? timestamp,
+  }) async {
+    final photosToCache = <String>[
+      for (final r in records)
+        ...r.imagePaths.where((path) => File(path).existsSync()).take(1),
+    ];
+    final bytes = await _renderWidgetToPng(
+      context: context,
+      precachePhotoPaths: photosToCache,
+      child: ShareCompareCard(
+        records: records,
+        profile: profile,
+        aiVerdict: aiVerdict,
+        timestamp: timestamp ?? DateTime.now(),
+      ),
+    );
+    final leadName = records.isNotEmpty ? records.first.productName : '对比';
+    await _sharePngBytes(bytes, '配料镜PK_${records.length}款_$leadName');
   }
 }

@@ -157,18 +157,32 @@ class _CaptureScreenState extends State<CaptureScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('解析未能完成'),
-          content: Text(e.toString()),
+          content: Text(AiService.formatFriendlyError(e)),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('知道了'),
-            ),
-            FilledButton(
               onPressed: () {
                 Navigator.pop(ctx);
                 _openSettings();
               },
-              child: const Text('检查 API 设置'),
+              child: const Text('API 设置'),
+            ),
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final beforeId = _aiConfig.id;
+                await _openModelSwitcher();
+                if (mounted && _aiConfig.id != beforeId) {
+                  _startAnalyze();
+                }
+              },
+              child: const Text('换模型重试'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _startAnalyze();
+              },
+              child: const Text('立即重试'),
             ),
           ],
         ),

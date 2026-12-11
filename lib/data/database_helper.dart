@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/chat_message.dart';
+import '../models/compare_record.dart';
 import '../models/scan_record.dart';
 
 class DatabaseHelper {
@@ -18,7 +19,7 @@ class DatabaseHelper {
     final fullPath = p.join(dbPath, 'ingredient_lens.db');
     _db = await openDatabase(
       fullPath,
-      version: 1,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE scan_records (
@@ -46,9 +47,40 @@ class DatabaseHelper {
         await db.execute(
           'CREATE INDEX idx_chat_record_id ON chat_messages(record_id)',
         );
+        await _createCompareTable(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _createCompareTable(db);
+        }
+        if (oldVersion < 3) {
+          try {
+            await db.execute(
+              "ALTER TABLE compare_records ADD COLUMN records_json TEXT NOT NULL DEFAULT ''",
+            );
+          } catch (_) {
+            // Column already exists if created fresh on v3.
+          }
+        }
       },
     );
     return _db!;
+  }
+
+  Future<void> _createCompareTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS compare_records (
+        id TEXT PRIMARY KEY,
+        record_a_id TEXT NOT NULL,
+        record_b_id TEXT NOT NULL,
+        record_a_json TEXT NOT NULL,
+        record_b_json TEXT NOT NULL,
+        records_json TEXT NOT NULL DEFAULT '',
+        ai_verdict TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
   }
 
   /// Copies picked temporary images into app-private storage so they survive OS cache cleanup.
@@ -160,6 +192,29 @@ class DatabaseHelper {
       where: 'record_id = ?',
       whereArgs: [recordId],
     );
+  }
+
+  Future<void> upsertCompareRecord(CompareRecord record) async {
+    final db = await database;
+    await db.insert(
+      'compare_records',
+      record.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<CompareRecord>> getAllCompareRecords() async {
+    final db = await database;
+    final rows = await db.query(
+      'compare_records',
+      orderBy: 'updated_at DESC',
+    );
+    return rows.map(CompareRecord.fromDbMap).toList();
+  }
+
+  Future<void> deleteCompareRecord(String id) async {
+    final db = await database;
+    await db.delete('compare_records', where: 'id = ?', whereArgs: [id]);
   }
 
   static List<IngredientStat> computeKeyIngredientStats(List<ScanRecord> records) {

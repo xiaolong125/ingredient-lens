@@ -4,15 +4,21 @@ import 'package:ingredient_lens/data/database_helper.dart';
 import 'package:ingredient_lens/data/prefs_repository.dart';
 import 'package:ingredient_lens/data/sample_data.dart';
 import 'package:ingredient_lens/models/ai_config.dart';
+import 'package:ingredient_lens/models/compare_record.dart';
 import 'package:ingredient_lens/models/health_profile.dart';
 import 'package:ingredient_lens/models/scan_record.dart';
+import 'package:ingredient_lens/screens/additive_wiki_screen.dart';
 import 'package:ingredient_lens/screens/capture_screen.dart';
+import 'package:ingredient_lens/screens/compare_screen.dart';
+import 'package:ingredient_lens/screens/correction_screen.dart';
 import 'package:ingredient_lens/screens/detail_screen.dart';
 import 'package:ingredient_lens/screens/health_profile_screen.dart';
 import 'package:ingredient_lens/screens/settings_screen.dart';
 import 'package:ingredient_lens/services/ai_service.dart';
 import 'package:ingredient_lens/services/nutrition_helper.dart';
 import 'package:ingredient_lens/theme/app_theme.dart';
+import 'package:ingredient_lens/widgets/nutrition_card.dart';
+import 'package:ingredient_lens/widgets/share_compare_card.dart';
 import 'package:ingredient_lens/widgets/share_report_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -135,6 +141,30 @@ Here is the result:
       expect(NutritionHelper.buildAnalogy(sodium), contains('包榨菜'));
     });
 
+    test('parses nutrition basis and scales serving portions accurately', () {
+      final solid = NutritionHelper.parseBasis('每 100g');
+      expect(solid.amount, 100);
+      expect(solid.unit, 'g');
+      expect(solid.isLiquid, isFalse);
+
+      final liquid = NutritionHelper.parseBasis('每 250mL');
+      expect(liquid.amount, 250);
+      expect(liquid.unit, 'mL');
+      expect(liquid.isLiquid, isTrue);
+
+      const energy = NutritionItem(
+        key: 'energy',
+        name: '能量',
+        value: 552,
+        unit: 'kcal',
+        nrvPercent: 28,
+        level: 'very_high',
+      );
+      final half = NutritionHelper.scaleItem(energy, 0.5);
+      expect(half.value, 276);
+      expect(half.nrvPercent, 14);
+    });
+
     test('detects personal allergens and avoid ingredients deterministically',
         () {
       final sample = SampleData.buildStarterRecord();
@@ -208,6 +238,7 @@ Here is the result:
       expect(find.byIcon(Icons.share_outlined), findsOneWidget);
       expect(find.text('要点速览'), findsOneWidget);
       expect(find.text('识别原文核对'), findsOneWidget);
+      expect(find.text('纠错重算'), findsOneWidget);
       expect(find.text('识别到的配料表'), findsOneWidget);
       expect(find.text('识别到的营养成分表'), findsOneWidget);
       expect(find.text('2310 kJ'), findsOneWidget);
@@ -281,6 +312,10 @@ Here is the result:
       expect(find.text('70'), findsOneWidget);
       expect(find.text('2310 kJ'), findsOneWidget);
       expect(find.textContaining('命中过敏原：麸质'), findsOneWidget);
+      expect(find.text('个体化建议'), findsOneWidget);
+      expect(find.text('配料与添加剂拆解'), findsOneWidget);
+      expect(find.text('营养成分表与解读'), findsOneWidget);
+      expect(find.text('食用场景指南'), findsOneWidget);
     });
 
     testWidgets(
@@ -339,6 +374,172 @@ Here is the result:
       await tester.pumpAndSettle();
       expect(find.text('完成'), findsNothing);
       expect(find.byIcon(Icons.close_rounded), findsNothing);
+    });
+
+    testWidgets('NutritionCard scales values interactively by serving portion',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final sample = SampleData.buildStarterRecord();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: NutritionCard(nutrition: sample.analysis.nutrition),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('552 大卡'), findsOneWidget);
+      await tester.tap(find.text('50g'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('276 大卡'), findsOneWidget);
+      expect(find.text('恢复基准'), findsOneWidget);
+    });
+
+    testWidgets('CompareScreen renders multi-product PK report without overflow',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final recordA = SampleData.buildStarterRecord();
+      final recordB = recordA.copyWith(
+        productName: '原味全麦苏打饼干',
+        analysis: IngredientAnalysis.fromJson({
+          ...recordA.analysis.toJson(),
+          'productName': '原味全麦苏打饼干',
+          'score': 86,
+          'ratingLevel': 'preferred',
+        }),
+      );
+      final recordC = recordA.copyWith(
+        productName: '海盐芝士薄脆',
+        analysis: IngredientAnalysis.fromJson({
+          ...recordA.analysis.toJson(),
+          'productName': '海盐芝士薄脆',
+          'score': 62,
+          'ratingLevel': 'cautious',
+        }),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: CompareScreen(records: [recordA, recordB, recordC]),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('3 款商品 PK 对比'), findsOneWidget);
+      expect(find.byIcon(Icons.share_outlined), findsOneWidget);
+      expect(find.text('得分领先'), findsOneWidget);
+      expect(find.text('AI 选品裁判'), findsOneWidget);
+      expect(find.text('核心指标 PK'), findsOneWidget);
+
+      // Verify multi-product CompareRecord round-trip serialization and saved AI verdict restoration
+      final saved = CompareRecord(
+        id: 'cmp_test_1',
+        records: [recordA, recordB, recordC],
+        aiVerdict: '首选推荐：商品 B（原味全麦苏打饼干） > 商品 A > 商品 C。',
+        createdAt: DateTime(2026, 12, 10, 18, 0),
+        updatedAt: DateTime(2026, 12, 10, 18, 5),
+      );
+      final restored = CompareRecord.fromDbMap(saved.toDbMap());
+      expect(restored.id, 'cmp_test_1');
+      expect(restored.records.length, 3);
+      expect(restored.aiVerdict, contains('首选推荐：商品 B'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: CompareScreen.fromSaved(
+            restored,
+            key: const ValueKey('saved_compare'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('首选推荐：商品 B'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ShareCompareCard(
+                records: [recordA, recordB, recordC],
+                profile: const HealthProfile(),
+                aiVerdict: restored.aiVerdict,
+                timestamp: restored.updatedAt,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('3 款商品 PK 对比卡'), findsOneWidget);
+      expect(find.text('AI 选品裁判结论'), findsOneWidget);
+      expect(find.text('一句话总评'), findsOneWidget);
+      expect(find.text('要点与重点成分对比'), findsOneWidget);
+    });
+
+    testWidgets(
+        'CorrectionScreen pre-fills raw data and supports adding/removing rows',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final sample = SampleData.buildStarterRecord();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: CorrectionScreen(record: sample),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('识别纠错与重算'), findsOneWidget);
+      expect(find.text('2310 kJ'), findsOneWidget);
+
+      final initialDeleteIcons =
+          tester.widgetList(find.byIcon(Icons.remove_circle_outline)).length;
+      await tester.drag(find.byType(ListView), const Offset(0, -450));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('添加营养项'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widgetList(find.byIcon(Icons.remove_circle_outline)).length,
+        initialDeleteIcons + 1,
+      );
+      expect(find.text('按修正内容重新 AI 分析'), findsOneWidget);
+    });
+
+    testWidgets('AdditiveWikiScreen searches offline entries by alias cleanly',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: const AdditiveWikiScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('离线添加剂速查'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '小苏打');
+      await tester.pumpAndSettle();
+      expect(find.text('碳酸氢钠'), findsOneWidget);
     });
   });
 }
